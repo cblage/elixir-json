@@ -1,8 +1,8 @@
-defimpl JSON.Encoder, for: Tuple do
+defimpl ElixirJSON.Encoder, for: Tuple do
   @doc """
   Encodes an Elixir tuple into a JSON array
   """
-  def encode(term), do: term |> Tuple.to_list() |> JSON.Encoder.Helpers.enum_encode()
+  def encode(term), do: term |> Tuple.to_list() |> ElixirJSON.Encoder.Helpers.enum_encode()
 
   @doc """
   Returns an atom that represents the JSON type for the term
@@ -10,11 +10,11 @@ defimpl JSON.Encoder, for: Tuple do
   def typeof(_), do: :array
 end
 
-defimpl JSON.Encoder, for: HashDict do
+defimpl ElixirJSON.Encoder, for: HashDict do
   @doc """
   Encodes an Elixir HashDict into a JSON object
   """
-  def encode(dict), do: JSON.Encoder.Helpers.dict_encode(dict)
+  def encode(dict), do: ElixirJSON.Encoder.Helpers.dict_encode(dict)
 
   @doc """
   Returns :object
@@ -22,7 +22,7 @@ defimpl JSON.Encoder, for: HashDict do
   def typeof(_), do: :object
 end
 
-defimpl JSON.Encoder, for: List do
+defimpl ElixirJSON.Encoder, for: List do
   @doc """
   Encodes an Elixir List into a JSON array
   """
@@ -30,9 +30,9 @@ defimpl JSON.Encoder, for: List do
 
   def encode(list) do
     if Keyword.keyword?(list) do
-      JSON.Encoder.Helpers.dict_encode(list)
+      ElixirJSON.Encoder.Helpers.dict_encode(list)
     else
-      JSON.Encoder.Helpers.enum_encode(list)
+      ElixirJSON.Encoder.Helpers.enum_encode(list)
     end
   end
 
@@ -50,7 +50,7 @@ defimpl JSON.Encoder, for: List do
   end
 end
 
-defimpl JSON.Encoder, for: [Integer, Float] do
+defimpl ElixirJSON.Encoder, for: [Integer, Float] do
   @doc """
   Converts Elixir Integer and Floats into JSON Numbers
   """
@@ -63,14 +63,14 @@ defimpl JSON.Encoder, for: [Integer, Float] do
   def typeof(_), do: :number
 end
 
-defimpl JSON.Encoder, for: Atom do
+defimpl ElixirJSON.Encoder, for: Atom do
   @doc """
   Converts Elixir Atoms into their JSON equivalents
   """
   def encode(nil), do: {:ok, "null"}
   def encode(false), do: {:ok, "false"}
   def encode(true), do: {:ok, "true"}
-  def encode(atom) when is_atom(atom), do: atom |> Atom.to_string() |> JSON.Encoder.encode()
+  def encode(atom) when is_atom(atom), do: atom |> Atom.to_string() |> ElixirJSON.Encoder.encode()
 
   @doc """
   Returns an atom that represents the JSON type for the term
@@ -80,7 +80,7 @@ defimpl JSON.Encoder, for: Atom do
   def typeof(atom) when is_atom(atom), do: :string
 end
 
-defimpl JSON.Encoder, for: BitString do
+defimpl ElixirJSON.Encoder, for: BitString do
   # 32 = ascii space, cleaner than using "? ", I think
   @acii_space 32
 
@@ -132,11 +132,11 @@ defimpl JSON.Encoder, for: BitString do
   def typeof(_), do: :string
 end
 
-defimpl JSON.Encoder, for: Record do
+defimpl ElixirJSON.Encoder, for: Record do
   @doc """
   Encodes elixir records into json objects
   """
-  def encode(record), do: record.to_keywords |> JSON.Encoder.Helpers.dict_encode()
+  def encode(record), do: record.to_keywords |> ElixirJSON.Encoder.Helpers.dict_encode()
 
   @doc """
   Encodes a record into a JSON object
@@ -144,11 +144,11 @@ defimpl JSON.Encoder, for: Record do
   def typeof(_), do: :object
 end
 
-defimpl JSON.Encoder, for: Map do
+defimpl ElixirJSON.Encoder, for: Map do
   @doc """
   Encodes maps into object
   """
-  def encode(map), do: map |> JSON.Encoder.Helpers.dict_encode()
+  def encode(map), do: map |> ElixirJSON.Encoder.Helpers.dict_encode()
 
   @doc """
   Returns an atom that represents the JSON type for the term
@@ -156,7 +156,7 @@ defimpl JSON.Encoder, for: Map do
   def typeof(_), do: :object
 end
 
-defimpl JSON.Encoder, for: Any do
+defimpl ElixirJSON.Encoder, for: Any do
   @moduledoc """
   Falllback module for encoding any other values
   """
@@ -167,13 +167,13 @@ defimpl JSON.Encoder, for: Any do
   def encode(%{} = struct) do
     struct
     |> Map.to_list()
-    |> JSON.Encoder.Helpers.dict_encode()
+    |> ElixirJSON.Encoder.Helpers.dict_encode()
   end
 
   def encode(x) do
     x
     |> Kernel.inspect()
-    |> JSON.Encoder.encode()
+    |> ElixirJSON.Encoder.encode()
   end
 
   @doc """

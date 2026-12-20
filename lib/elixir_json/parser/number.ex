@@ -1,4 +1,4 @@
-defmodule JSON.Parser.Number do
+defmodule ElixirJSON.Parser.Number do
   @moduledoc """
   Implements a JSON Numeber Parser for Bitstring values
   """
@@ -8,31 +8,31 @@ defmodule JSON.Parser.Number do
 
   ## Examples
 
-      iex> JSON.Parser.Number.parse ""
+      iex> ElixirJSON.Parser.Number.parse ""
       {:error, :unexpected_end_of_buffer}
 
-      iex> JSON.Parser.Number.parse "face0ff"
+      iex> ElixirJSON.Parser.Number.parse "face0ff"
       {:error, {:unexpected_token, "face0ff"}}
 
-      iex> JSON.Parser.Number.parse "-hello"
+      iex> ElixirJSON.Parser.Number.parse "-hello"
       {:error, {:unexpected_token, "hello"}}
 
-      iex> JSON.Parser.Number.parse "129245"
+      iex> ElixirJSON.Parser.Number.parse "129245"
       {:ok, 129245, ""}
 
-      iex> JSON.Parser.Number.parse "7.something"
+      iex> ElixirJSON.Parser.Number.parse "7.something"
       {:ok, 7, ".something"}
 
-      iex> JSON.Parser.Number.parse "7.4566something"
+      iex> ElixirJSON.Parser.Number.parse "7.4566something"
       {:ok, 7.4566, "something"}
 
-      iex> JSON.Parser.Number.parse "-88.22suffix"
+      iex> ElixirJSON.Parser.Number.parse "-88.22suffix"
       {:ok, -88.22, "suffix"}
 
-      iex> JSON.Parser.Number.parse "-12e4and then some"
+      iex> ElixirJSON.Parser.Number.parse "-12e4and then some"
       {:ok, -1.2e+5, "and then some"}
 
-      iex> JSON.Parser.Number.parse "7842490016E-12-and more"
+      iex> ElixirJSON.Parser.Number.parse "7842490016E-12-and more"
       {:ok, 7.842490016e-3, "-and more"}
   """
   def parse(<<?-, rest::binary>>) do
@@ -86,7 +86,7 @@ defmodule JSON.Parser.Number do
   defp apply_exponent({:error, error_info}), do: {:error, error_info}
 
   # stop condition
-  defp apply_exponent({:ok, acc, <<exponent::utf8, rest::binary>>}) when exponent in 'eE' do
+  defp apply_exponent({:ok, acc, <<exponent::utf8, rest::binary>>}) when exponent in ~c"eE" do
     case to_integer(rest) do
       {:ok, power, rest} -> {:ok, acc * :math.pow(10, power), rest}
       {:error, error_info} -> {:error, error_info}

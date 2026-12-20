@@ -1,34 +1,34 @@
-defmodule JSON.Parser.Array do
+defmodule ElixirJSON.Parser.Array do
   @moduledoc """
   Implements a JSON Array Parser for Bitstring values
   """
 
-  alias JSON.Parser, as: Parser
+  alias ElixirJSON.Parser, as: Parser
 
   require Logger
-  import JSON.Logger
+  import ElixirJSON.Logger
 
   @doc """
   parses a valid JSON array value, returns its elixir list representation
 
   ## Examples
 
-      iex> JSON.Parser.Array.parse ""
+      iex> ElixirJSON.Parser.Array.parse ""
       {:error, :unexpected_end_of_buffer}
 
-      iex> JSON.Parser.Array.parse "[1, 2 "
+      iex> ElixirJSON.Parser.Array.parse "[1, 2 "
       {:error, :unexpected_end_of_buffer}
 
-      iex> JSON.Parser.Array.parse "face0ff"
+      iex> ElixirJSON.Parser.Array.parse "face0ff"
       {:error, {:unexpected_token, "face0ff"}}
 
-      iex> JSON.Parser.Array.parse "[] lala"
+      iex> ElixirJSON.Parser.Array.parse "[] lala"
       {:ok, [], " lala"}
 
-      iex> JSON.Parser.Array.parse "[]"
+      iex> ElixirJSON.Parser.Array.parse "[]"
       {:ok, [], ""}
 
-      iex> JSON.Parser.Array.parse "[\\\"foo\\\", 1, 2, 1.5] lala"
+      iex> ElixirJSON.Parser.Array.parse "[\\\"foo\\\", 1, 2, 1.5] lala"
       {:ok, ["foo", 1, 2, 1.5], " lala"}
   """
   def parse(<<?[, rest::binary>>) do
@@ -83,18 +83,15 @@ defmodule JSON.Parser.Array do
     |> case do
       {:error, error_info} ->
         log(:debug, fn ->
-          "#{__MODULE__}.parse_array_contents(#{inspect(acc)}, #{inspect(json)}) generated an error: #{
-            inspect(error_info)
-          }"
+          "#{__MODULE__}.parse_array_contents(#{inspect(acc)}, #{inspect(json)}) " <>
+            "generated an error: #{inspect(error_info)}"
         end)
 
         {:error, error_info}
 
       {:ok, value, after_value} ->
         log(:debug, fn ->
-          "#{__MODULE__}.parse_array_contents(acc, json) sucessfully parsed value `#{
-            inspect(value)
-          }`, with
+          "#{__MODULE__}.parse_array_contents(acc, json) sucessfully parsed value `#{inspect(value)}`, with
         after_value=#{inspect(after_value)}"
         end)
 
@@ -105,18 +102,15 @@ defmodule JSON.Parser.Array do
             trimmed = String.trim(after_comma)
 
             log(:debug, fn ->
-              "#{__MODULE__}.parse_array_contents(acc, json) found a comma, continuing parsing of #{
-                inspect(trimmed)
-              }"
+              "#{__MODULE__}.parse_array_contents(acc, json) found a comma, " <>
+                "continuing parsing of #{inspect(trimmed)}"
             end)
 
             parse_array_contents([value | acc], trimmed)
 
           rest ->
             log(:debug, fn ->
-              "#{__MODULE__}.parse_array_contents(acc, json) continuing parsing of #{
-                inspect(rest)
-              }"
+              "#{__MODULE__}.parse_array_contents(acc, json) continuing parsing of #{inspect(rest)}"
             end)
 
             parse_array_contents([value | acc], rest)

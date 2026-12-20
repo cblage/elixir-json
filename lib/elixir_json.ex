@@ -1,14 +1,14 @@
-defmodule JSON do
+defmodule ElixirJSON do
   @moduledoc """
   Provides a RFC 7159, ECMA 404, and JSONTestSuite compliant JSON Encoder / Decoder
   """
 
   require Logger
 
-  import JSON.Logger
+  import ElixirJSON.Logger
 
-  alias JSON.Decoder
-  alias JSON.Encoder
+  alias ElixirJSON.Decoder
+  alias ElixirJSON.Encoder
 
   @vsn "1.0.2"
 
@@ -17,7 +17,7 @@ defmodule JSON do
 
   ## Examples
 
-      iex> JSON.encode([result: "this will be a JSON result"])
+      iex> ElixirJSON.encode([result: "this will be a JSON result"])
       {:ok, "{\\\"result\\\":\\\"this will be a JSON result\\\"}"}
 
   """
@@ -29,7 +29,7 @@ defmodule JSON do
 
   ## Examples
 
-      iex> JSON.encode!([result: "this will be a JSON result"])
+      iex> ElixirJSON.encode!([result: "this will be a JSON result"])
       "{\\\"result\\\":\\\"this will be a JSON result\\\"}"
 
   """
@@ -37,8 +37,8 @@ defmodule JSON do
   def encode!(term) do
     case encode(term) do
       {:ok, value} -> value
-      {:error, error_info} -> raise JSON.Encoder.Error, error_info: error_info
-      _ -> raise JSON.Encoder.Error
+      {:error, error_info} -> raise ElixirJSON.Encoder.Error, error_info: error_info
+      _ -> raise ElixirJSON.Encoder.Error
     end
   end
 
@@ -47,7 +47,7 @@ defmodule JSON do
 
   ## Examples
 
-      iex> JSON.decode("{\\\"result\\\":\\\"this will be an Elixir result\\\"}")
+      iex> ElixirJSON.decode("{\\\"result\\\":\\\"this will be an Elixir result\\\"}")
       {:ok, Enum.into([{"result", "this will be an Elixir result"}], Map.new)}
   """
   @spec decode(bitstring) :: {atom, term}
@@ -59,7 +59,7 @@ defmodule JSON do
 
   ## Examples
 
-      iex> JSON.decode!("{\\\"result\\\":\\\"this will be an Elixir result\\\"}")
+      iex> ElixirJSON.decode!("{\\\"result\\\":\\\"this will be an Elixir result\\\"}")
       Enum.into([{"result", "this will be an Elixir result"}], Map.new)
   """
   @spec decode!(bitstring) :: term
@@ -68,9 +68,7 @@ defmodule JSON do
     case decode(bitstring_or_char_list) do
       {:ok, value} ->
         log(:debug, fn ->
-          "#{__MODULE__}.decode!(#{inspect(bitstring_or_char_list)}} was sucesfull: #{
-            inspect(value)
-          }"
+          "#{__MODULE__}.decode!(#{inspect(bitstring_or_char_list)}} was sucesfull: #{inspect(value)}"
         end)
 
         value
@@ -80,20 +78,18 @@ defmodule JSON do
           "#{__MODULE__}.decode!(#{inspect(bitstring_or_char_list)}} unexpected token #{tok}"
         end)
 
-        raise JSON.Decoder.UnexpectedTokenError, token: tok
+        raise ElixirJSON.Decoder.UnexpectedTokenError, token: tok
 
       {:error, :unexpected_end_of_buffer} ->
         log(:debug, fn ->
           "#{__MODULE__}.decode!(#{inspect(bitstring_or_char_list)}} end of buffer"
         end)
 
-        raise JSON.Decoder.UnexpectedEndOfBufferError
+        raise ElixirJSON.Decoder.UnexpectedEndOfBufferError
 
       e ->
         log(:debug, fn ->
-          "#{__MODULE__}.decode!(#{inspect(bitstring_or_char_list)}} an unknown problem occurred #{
-            inspect(e)
-          }"
+          "#{__MODULE__}.decode!(#{inspect(bitstring_or_char_list)}} an unknown problem occurred #{inspect(e)}"
         end)
     end
   end
