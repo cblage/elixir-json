@@ -36,3 +36,8 @@ erl_crash.dump
 /bench/snapshots
 
 *.log
+
+AGENTS.md
+.claude
+.agents
+.hekon
