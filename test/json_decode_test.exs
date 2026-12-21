@@ -545,5 +545,17 @@ defmodule JSONDecodeTest do
       refute_received :closure_called
       refute_received :expr_evaluated
     end
+
+    test "decode!/1 logs malformed bitstrings and charlists safely when debug logging is enabled" do
+      Application.put_env(:json, :log_level, :debug)
+
+      assert_raise ElixirJSON.Decoder.UnexpectedTokenError, fn ->
+        ElixirJSON.decode!(<<1::1>>)
+      end
+
+      assert_raise ElixirJSON.Decoder.UnexpectedTokenError, fn ->
+        ElixirJSON.decode!([?a, :b])
+      end
+    end
   end
 end

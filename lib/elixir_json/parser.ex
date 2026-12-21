@@ -867,13 +867,25 @@ defmodule ElixirJSON.Parser do
 
   # Hot positive integer and Clinger exact binary64 decimal fast paths inside objects/arrays
   defp parse_pos_int_obj(<<d, rest::binary>>, acc, orig, start, len, key, obj_acc, count)
-       when d in ?0..?9,
+       when d in ?0..?9 and len < 18,
        do: parse_pos_int_obj(rest, acc * 10 + (d - ?0), orig, start, len + 1, key, obj_acc, count)
 
+  defp parse_pos_int_obj(<<d, rest::binary>>, _acc, orig, start, len, key, obj_acc, count)
+       when d in ?0..?9 do
+    {val, after_val, next_pos} = NumberParser.parse_big_int(rest, orig, start, len + 1)
+    finish_obj_val(after_val, orig, next_pos, [{key, val} | obj_acc], count + 1)
+  end
+
   defp parse_pos_int_obj(<<?., d, rest::binary>>, acc, orig, start, len, key, obj_acc, count)
-       when d in ?0..?9,
+       when d in ?0..?9 and acc <= 900_719_925_474_099,
        do:
          parse_frac_obj(rest, acc * 10 + (d - ?0), 1, orig, start + len + 2, key, obj_acc, count)
+
+  defp parse_pos_int_obj(<<?., d, rest::binary>>, _acc, orig, start, len, key, obj_acc, count)
+       when d in ?0..?9 do
+    {val, after_val, next_pos} = NumberParser.parse_frac(rest, orig, start, len + 2)
+    finish_obj_val(after_val, orig, next_pos, [{key, val} | obj_acc], count + 1)
+  end
 
   defp parse_pos_int_obj(<<e, rest::binary>>, _acc, orig, start, len, key, obj_acc, count)
        when e in [?e, ?E] do
@@ -885,8 +897,15 @@ defmodule ElixirJSON.Parser do
     do: finish_obj_val(rest, orig, start + len, [{key, acc} | obj_acc], count + 1)
 
   defp parse_frac_obj(<<d, rest::binary>>, acc, frac, orig, pos, key, obj_acc, count)
-       when d in ?0..?9,
+       when d in ?0..?9 and acc <= 900_719_925_474_099 and frac < 22,
        do: parse_frac_obj(rest, acc * 10 + (d - ?0), frac + 1, orig, pos + 1, key, obj_acc, count)
+
+  defp parse_frac_obj(<<d, rest::binary>>, _acc, _frac, orig, pos, key, obj_acc, count)
+       when d in ?0..?9 do
+    start = find_num_start(orig, pos - 1)
+    {val, after_val, next_pos} = NumberParser.parse_frac(rest, orig, start, pos - start + 1)
+    finish_obj_val(after_val, orig, next_pos, [{key, val} | obj_acc], count + 1)
+  end
 
   defp parse_frac_obj(<<e, rest::binary>>, _acc, _frac, orig, pos, key, obj_acc, count)
        when e in [?e, ?E] do
@@ -897,7 +916,7 @@ defmodule ElixirJSON.Parser do
 
   defp parse_frac_obj(rest, acc, frac, orig, pos, key, obj_acc, count) do
     val =
-      if acc <= 9_007_199_254_740_992 and frac <= 22 do
+      if acc <= 9_007_199_254_740_992 do
         acc / elem(@pow10, frac)
       else
         start = find_num_start(orig, pos - 1)
@@ -914,12 +933,24 @@ defmodule ElixirJSON.Parser do
 
   defp find_num_start(_orig, idx), do: idx
 
-  defp parse_pos_int_arr(<<d, rest::binary>>, acc, orig, start, len, arr_acc) when d in ?0..?9,
-    do: parse_pos_int_arr(rest, acc * 10 + (d - ?0), orig, start, len + 1, arr_acc)
+  defp parse_pos_int_arr(<<d, rest::binary>>, acc, orig, start, len, arr_acc)
+       when d in ?0..?9 and len < 18,
+       do: parse_pos_int_arr(rest, acc * 10 + (d - ?0), orig, start, len + 1, arr_acc)
+
+  defp parse_pos_int_arr(<<d, rest::binary>>, _acc, orig, start, len, arr_acc) when d in ?0..?9 do
+    {val, after_val, next_pos} = NumberParser.parse_big_int(rest, orig, start, len + 1)
+    finish_arr_val(after_val, orig, next_pos, [val | arr_acc])
+  end
 
   defp parse_pos_int_arr(<<?., d, rest::binary>>, acc, orig, start, len, arr_acc)
-       when d in ?0..?9,
+       when d in ?0..?9 and acc <= 900_719_925_474_099,
        do: parse_frac_arr(rest, acc * 10 + (d - ?0), 1, orig, start, len + 2, arr_acc)
+
+  defp parse_pos_int_arr(<<?., d, rest::binary>>, _acc, orig, start, len, arr_acc)
+       when d in ?0..?9 do
+    {val, after_val, next_pos} = NumberParser.parse_frac(rest, orig, start, len + 2)
+    finish_arr_val(after_val, orig, next_pos, [val | arr_acc])
+  end
 
   defp parse_pos_int_arr(<<e, rest::binary>>, _acc, orig, start, len, arr_acc)
        when e in [?e, ?E] do
@@ -931,8 +962,14 @@ defmodule ElixirJSON.Parser do
     do: finish_arr_val(rest, orig, start + len, [acc | arr_acc])
 
   defp parse_frac_arr(<<d, rest::binary>>, acc, frac, orig, start, len, arr_acc)
-       when d in ?0..?9,
+       when d in ?0..?9 and acc <= 900_719_925_474_099 and frac < 22,
        do: parse_frac_arr(rest, acc * 10 + (d - ?0), frac + 1, orig, start, len + 1, arr_acc)
+
+  defp parse_frac_arr(<<d, rest::binary>>, _acc, _frac, orig, start, len, arr_acc)
+       when d in ?0..?9 do
+    {val, after_val, next_pos} = NumberParser.parse_frac(rest, orig, start, len + 1)
+    finish_arr_val(after_val, orig, next_pos, [val | arr_acc])
+  end
 
   defp parse_frac_arr(<<e, rest::binary>>, _acc, _frac, orig, start, len, arr_acc)
        when e in [?e, ?E] do
@@ -942,7 +979,7 @@ defmodule ElixirJSON.Parser do
 
   defp parse_frac_arr(rest, acc, frac, orig, start, len, arr_acc) do
     val =
-      if acc <= 9_007_199_254_740_992 and frac <= 22 do
+      if acc <= 9_007_199_254_740_992 do
         acc / elem(@pow10, frac)
       else
         NumberParser.parse_float!(binary_part(orig, start, len))

@@ -1,0 +1,570 @@
+Code.require_file("test_helper.exs", __DIR__)
+
+defmodule RFC7159ComplianceTest do
+  use ExUnit.Case, async: true
+
+  alias ElixirJSON.Decoder.UnexpectedTokenError
+  alias ElixirJSON.Encoder.Error, as: EncoderError
+  alias ElixirJSON.Parser
+  alias ElixirJSON.Parser.Unicode, as: UnicodeParser
+
+  describe "JSONTestSuite y_* (must accept)" do
+    test "accepts valid arrays, structures, and RFC 7159 whitespace" do
+      cases = [
+        {"[]", []},
+        {"[ ]", []},
+        {"[\t\r\n ]", []},
+        {"[[]   ]", [[]]},
+        {"[false,null,true,0,1,-1,\"\",[],{}]", [false, nil, true, 0, 1, -1, "", [], %{}]},
+        {"[1,2,3]", [1, 2, 3]},
+        {"[ 1 , 2 , 3 ]", [1, 2, 3]},
+        {"\t\r\n true \r\n\t", true},
+        {" false ", false},
+        {" null ", nil},
+        {"42", 42},
+        {"\"hello\"", "hello"},
+        {"{}", %{}},
+        {"{ }", %{}},
+        {"{\n  \"a\": 1,\n  \"b\": [\n    \"x\",\n    \"y\"\n  ]\n}",
+         %{"a" => 1, "b" => ["x", "y"]}}
+      ]
+
+      for {input, expected} <- cases do
+        assert {:ok, ^expected} = ElixirJSON.decode(input), "failed on #{inspect(input)}"
+        assert ElixirJSON.decode!(input) == expected
+      end
+
+      deep = String.duplicate("[", 500) <> String.duplicate("]", 500)
+      assert {:ok, nested} = ElixirJSON.decode(deep)
+      assert is_list(nested)
+    end
+
+    test "accepts valid RFC 7159 numbers and IEEE 754 binary64 boundary values" do
+      exact_cases = [
+        {"0", 0},
+        {"-0", 0},
+        {"1", 1},
+        {"-1", -1},
+        {"1234567890", 1_234_567_890},
+        {"-1234567890", -1_234_567_890},
+        {"999999999999999999", 999_999_999_999_999_999},
+        {"1000000000000000000", 1_000_000_000_000_000_000},
+        {"-999999999999999999", -999_999_999_999_999_999},
+        {"-1000000000000000000", -1_000_000_000_000_000_000},
+        {"123456789012345678901234567890", 123_456_789_012_345_678_901_234_567_890},
+        {"-123456789012345678901234567890", -123_456_789_012_345_678_901_234_567_890},
+        {"0.0", 0.0},
+        {"0e1", 0.0},
+        {"0e+1", 0.0},
+        {"0e-1", 0.0},
+        {"0E0", 0.0},
+        {"0e9999", 0.0},
+        {"0.0e9999", 0.0},
+        {"1e01", 10.0},
+        {"1e+00", 1.0},
+        {"1e-00", 1.0},
+        {"1e+000000000000000000001", 10.0},
+        {"1E22", 1.0e22},
+        {"123e65", 1.23e67},
+        {"123e-65", 1.23e-63},
+        {"123.456e-789", 0.0},
+        {"0." <> String.duplicate("0", 500) <> "1e500", 0.1},
+        {"1" <> String.duplicate("0", 500) <> "e-500", 1.0}
+      ]
+
+      for {raw, expected} <- exact_cases do
+        assert {:ok, ^expected} = ElixirJSON.decode(raw), "top-level failed for #{raw}"
+
+        assert {:ok, %{"v" => ^expected}} = ElixirJSON.decode(~s({"v":#{raw}})),
+               "obj failed for #{raw}"
+
+        assert {:ok, [^expected]} = ElixirJSON.decode("[#{raw}]"), "arr failed for #{raw}"
+      end
+
+      bit_exact_floats = [
+        {"-0.0", -0.0},
+        {"-0e0", -0.0},
+        {"-0e9999", -0.0},
+        {"-1e-1000", -0.0},
+        {"1e-1000", 0.0},
+        {"5e-324", 5.0e-324},
+        {"4.9e-324", 5.0e-324},
+        {"2.4e-324", 0.0},
+        {"-2.4e-324", -0.0},
+        {"2.225073858507201e-308", 2.225073858507201e-308},
+        {"2.2250738585072014e-308", 2.2250738585072014e-308},
+        {"1.7976931348623157e308", 1.7_976_931_348_623_157e308},
+        {"-1.7976931348623157e308", -1.7_976_931_348_623_157e308},
+        {"17976931348623157" <> String.duplicate("0", 292) <> ".0", 1.7_976_931_348_623_157e308},
+        {"900719925474099.2", 900_719_925_474_099.2},
+        {"900719925474099.25", 900_719_925_474_099.2},
+        {"9007199254740992.0", 9_007_199_254_740_992.0},
+        {"9007199254740993.0", 9_007_199_254_740_992.0},
+        {"9007199254740993.5", 9_007_199_254_740_994.0},
+        {"900719925474100.0", 900_719_925_474_100.0},
+        {"999999999999999999.5", 1.0e18},
+        {"0.0000000000000000000001", 1.0e-22},
+        {"0.00000000000000000000001", 1.0e-23}
+      ]
+
+      for {raw, expected} <- bit_exact_floats do
+        {:ok, top} = ElixirJSON.decode(raw)
+        {:ok, %{"v" => obj_v}} = ElixirJSON.decode(~s({"v":#{raw}}))
+        {:ok, [arr_v]} = ElixirJSON.decode("[#{raw}]")
+        assert <<top::float>> === <<expected::float>>, "top bit mismatch for #{raw}"
+        assert <<obj_v::float>> === <<expected::float>>, "obj bit mismatch for #{raw}"
+        assert <<arr_v::float>> === <<expected::float>>, "arr bit mismatch for #{raw}"
+      end
+    end
+
+    test "accepts valid objects including empty keys, null-byte keys, and duplicate keys" do
+      assert ElixirJSON.decode(~S({"":0})) == {:ok, %{"" => 0}}
+      assert ElixirJSON.decode(~S({"\u0000":1})) == {:ok, %{<<0>> => 1}}
+      assert ElixirJSON.decode(~S({"a":"b","a":"c"})) == {:ok, %{"a" => "c"}}
+
+      assert ElixirJSON.decode(~S({"a":1,"b":2,"c":3,"d":4,"e":5,"b":9})) ==
+               {:ok, %{"a" => 1, "b" => 9, "c" => 3, "d" => 4, "e" => 5}}
+
+      assert ElixirJSON.decode(~S({"foo\u0000bar":42})) == {:ok, %{"foo\0bar" => 42}}
+    end
+
+    test "accepts valid strings, escapes, surrogate pairs, noncharacters, and raw UTF-8" do
+      cases = [
+        {~S(""), ""},
+        {~S("\"\\\/\b\f\n\r\t"), "\"\\/\b\f\n\r\t"},
+        {~S("\u0000"), <<0>>},
+        {~S("\u001f"), <<0x1F>>},
+        {~S("\u0020"), " "},
+        {~S("\u0061"), "a"},
+        {~S("\u007f"), <<0x7F>>},
+        {~S("\u00A0"), <<0xC2, 0xA0>>},
+        {~S("\u2028\u2029"), "\u2028\u2029"},
+        {~S("\uFFFD"), "\uFFFD"},
+        {~S("\uFFFF"), <<0xEF, 0xBF, 0xBF>>},
+        {~S("\uD800\uDC00"), <<0x10000::utf8>>},
+        {~S("\uDBFF\uDFFF"), <<0x10FFFF::utf8>>},
+        {~S("\ud83d\ude00\uD83D\uDE0D"), "😀😍"},
+        {~S("\u0060\u012a\u12AB"), "`\u012A\u12AB"},
+        {<<?", 0x7F, ?">>, <<0x7F>>},
+        {<<?", 0xEF, 0xBB, 0xBF, ?">>, "\uFEFF"},
+        {"\"\u2028\u2029\"", "\u2028\u2029"},
+        {"\"πΩ中文🚀\"", "πΩ中文🚀"}
+      ]
+
+      for {raw, expected} <- cases do
+        assert {:ok, ^expected} = ElixirJSON.decode(raw), "failed on #{inspect(raw)}"
+        assert {:ok, %{"k" => ^expected}} = ElixirJSON.decode("{\"k\":#{raw}}")
+        assert {:ok, [^expected]} = ElixirJSON.decode("[#{raw}]")
+      end
+    end
+  end
+
+  describe "JSONTestSuite n_* (must reject)" do
+    test "rejects malformed arrays" do
+      invalid_arrays = [
+        "[",
+        "]",
+        "[1",
+        "[1,",
+        "[,]",
+        "[,1]",
+        "[1,]",
+        "[1,,2]",
+        "[1 2]",
+        "[1:2]",
+        "[1,2]]",
+        "[[1,2]",
+        "[*]",
+        "[\"x\",]",
+        "[1, true,]",
+        "[1,2,3,]",
+        "[\"\",]",
+        "[1, 2, 3 4]",
+        "[] []",
+        "[1]x"
+      ]
+
+      for input <- invalid_arrays do
+        assert {:error, _} = ElixirJSON.decode(input), "expected error for #{inspect(input)}"
+      end
+    end
+
+    test "rejects malformed literals and bare identifiers" do
+      invalid_literals = [
+        "",
+        "   ",
+        "\t\r\n",
+        "t",
+        "tr",
+        "tru",
+        "true1",
+        "True",
+        "TRUE",
+        "f",
+        "fa",
+        "fal",
+        "fals",
+        "False",
+        "FALSE",
+        "n",
+        "nu",
+        "nul",
+        "Null",
+        "NULL",
+        "NaN",
+        "Infinity",
+        "-Infinity",
+        "+Infinity",
+        "undefined",
+        "x",
+        "true false"
+      ]
+
+      for input <- invalid_literals do
+        assert {:error, _} = ElixirJSON.decode(input), "expected error for #{inspect(input)}"
+      end
+    end
+
+    test "rejects malformed numbers and binary64 overflows" do
+      invalid_numbers = [
+        "-",
+        "+0",
+        "+1",
+        ".5",
+        "-.5",
+        "+.5",
+        "0.",
+        "-0.",
+        "1.",
+        "-1.",
+        "00",
+        "01",
+        "-00",
+        "-01",
+        "--1",
+        "1-2",
+        "1+2",
+        "1.2.3",
+        "1e",
+        "1E",
+        "1e+",
+        "1e-",
+        "1E+",
+        "1E-",
+        "1.e1",
+        "0.e1",
+        "-0.e1",
+        "1e2.5",
+        "1e2e3",
+        "1e++1",
+        "1e+-1",
+        "0x1",
+        "0X1",
+        "0b1",
+        "1_000",
+        "1 2",
+        "1e9999",
+        "-1e9999",
+        "1.8e308",
+        "-1.8e308",
+        "1.5e+9999",
+        "-123123e100000",
+        String.duplicate("9", 309) <> ".0",
+        "17976931348623159" <> String.duplicate("0", 292) <> ".0"
+      ]
+
+      for raw <- invalid_numbers do
+        assert {:error, _} = ElixirJSON.decode(raw), "top-level should reject #{inspect(raw)}"
+        assert {:error, _} = ElixirJSON.decode("[#{raw}]"), "array should reject #{inspect(raw)}"
+
+        assert {:error, _} = ElixirJSON.decode(~s({"a":#{raw}})),
+               "obj should reject #{inspect(raw)}"
+      end
+    end
+
+    test "rejects malformed objects" do
+      invalid_objects = [
+        "{",
+        "}",
+        "{:",
+        "{,",
+        "{\"a\"",
+        "{\"a\":",
+        "{\"a\":1",
+        "{\"a\":1,",
+        "{\"a\":1,}",
+        "{,\"a\":1}",
+        "{\"a\"::1}",
+        "{\"a\" 1}",
+        "{\"a\":1 \"b\":2}",
+        "{\"a\":1,,\"b\":2}",
+        "{a:1}",
+        "{'a':1}",
+        "{1:2}",
+        "{true:1}",
+        "{false:1}",
+        "{null:1}",
+        "{[]:1}",
+        "{{}:1}",
+        "{\"a\":1}}",
+        "{} {}",
+        ~S({"a":"b"}#{})
+      ]
+
+      for input <- invalid_objects do
+        assert {:error, _} = ElixirJSON.decode(input), "expected error for #{inspect(input)}"
+      end
+    end
+
+    test "rejects unescaped control chars, invalid escapes, and invalid surrogate pairs" do
+      for byte <- 0x00..0x1F do
+        raw = <<?", ?a, byte, ?b, ?">>
+        assert {:error, _} = ElixirJSON.decode(raw), "top-level should reject control #{byte}"
+        assert {:error, _} = ElixirJSON.decode("[#{raw}]"), "array should reject control #{byte}"
+        assert {:error, _} = ElixirJSON.decode("{#{raw}:1}"), "key should reject control #{byte}"
+
+        assert {:error, _} = ElixirJSON.decode("{\"k\":#{raw}}"),
+               "val should reject control #{byte}"
+      end
+
+      invalid_strings = [
+        "\"",
+        "\"abc",
+        "\"abc\\",
+        "'abc'",
+        ~S("\a"),
+        ~S("\x41"),
+        ~S("\0"),
+        ~S("\1"),
+        ~S("\'"),
+        ~S("\v"),
+        ~S("\u"),
+        ~S("\u1"),
+        ~S("\u12"),
+        ~S("\u123"),
+        ~S("\u123g"),
+        ~S("\u123G"),
+        ~S("\u-001"),
+        ~S("\u+001"),
+        ~S("\u 001"),
+        ~S("\uD800"),
+        ~S("\uDBFF"),
+        ~S("\uDC00"),
+        ~S("\uDFFF"),
+        ~S("\uDC00\uD800"),
+        ~S("\uD800\uD800"),
+        ~S("\uD800\uDBFF"),
+        ~S("\uD800\u0041"),
+        ~S("\uD800a"),
+        ~S("\uD800\n"),
+        ~S("\uD800\""),
+        ~S("\uD800\u12"),
+        ~S("\uD800\u123g"),
+        "\"\\uD800",
+        "\"\\uD800\\",
+        "\"\\uD800\\u"
+      ]
+
+      for raw <- invalid_strings do
+        assert {:error, _} = ElixirJSON.decode(raw), "top-level should reject #{inspect(raw)}"
+        assert {:error, _} = ElixirJSON.decode("[#{raw}]"), "array should reject #{inspect(raw)}"
+
+        assert {:error, _} = ElixirJSON.decode("{\"k\":#{raw}}"),
+               "obj should reject #{inspect(raw)}"
+      end
+    end
+
+    test "rejects invalid UTF-8, CESU-8 surrogates, non-RFC whitespace, BOM, and comments" do
+      invalid_inputs = [
+        <<?", 0xED, 0xA0, 0x80, ?">>,
+        <<?", 0xED, 0xB0, 0x80, ?">>,
+        <<?", 0xED, 0xA0, 0xBD, 0xED, 0xB8, 0x8D, ?">>,
+        <<?", 0xC0, 0x80, ?">>,
+        <<?", 0xC0, 0xAF, ?">>,
+        <<?", 0xF4, 0x90, 0x80, 0x80, ?">>,
+        <<?", 0xF8, 0x88, 0x80, 0x80, 0x80, ?">>,
+        <<?", 0x80, ?">>,
+        <<?", 0xFE, ?">>,
+        <<?", 0xFF, ?">>,
+        <<?", 0xC3, ?">>,
+        <<?", 0xE2, 0x82, ?">>,
+        <<?", 0xF0, 0x9F, 0x98, ?">>,
+        <<?", ?\\, ?n, 0xFF, ?">>,
+        <<?{, ?", 0xFF, ?", ?:, ?1, ?}>>,
+        <<?[, ?", 0xFF, ?", ?]>>,
+        <<0xEF, 0xBB, 0xBF>>,
+        <<0xEF, 0xBB, 0xBF, "{}">>,
+        <<0x0C, ?1>>,
+        <<0x0B, ?1>>,
+        <<0xC2, 0xA0, ?1>>,
+        <<0xE2, 0x80, 0xA8, ?1>>,
+        <<0xE2, 0x80, 0xA9, ?1>>,
+        "/* comment */ 1",
+        "// comment\n1",
+        "1 // comment",
+        "1 /* comment */",
+        "\"ok\" \"extra\""
+      ]
+
+      for input <- invalid_inputs do
+        assert {:error, _} = ElixirJSON.decode(input), "expected error for #{inspect(input)}"
+      end
+
+      assert ElixirJSON.decode(String.duplicate("[", 5_000)) ==
+               {:error, :unexpected_end_of_buffer}
+
+      assert ElixirJSON.decode(String.duplicate("{\"a\":", 2_000)) ==
+               {:error, :unexpected_end_of_buffer}
+    end
+  end
+
+  describe "large-number DoS resilience, charlists, exceptions, and partial parsing" do
+    test "decodes and rejects multi-thousand-digit numbers across top-level, objects, and arrays" do
+      nines_5k = String.duplicate("9", 5_000)
+      expected_big = String.to_integer(nines_5k)
+
+      assert ElixirJSON.decode(nines_5k) == {:ok, expected_big}
+      assert ElixirJSON.decode("-" <> nines_5k) == {:ok, -expected_big}
+      assert ElixirJSON.decode(~s({"n":#{nines_5k}})) == {:ok, %{"n" => expected_big}}
+      assert ElixirJSON.decode(~s({"n":-#{nines_5k}})) == {:ok, %{"n" => -expected_big}}
+
+      assert ElixirJSON.decode("[#{nines_5k},-#{nines_5k}]") ==
+               {:ok, [expected_big, -expected_big]}
+
+      frac_nines = "0." <> nines_5k
+      assert ElixirJSON.decode(frac_nines) == {:ok, 1.0}
+      assert ElixirJSON.decode(~s({"f":#{frac_nines}})) == {:ok, %{"f" => 1.0}}
+      assert ElixirJSON.decode("[#{frac_nines}]") == {:ok, [1.0]}
+
+      assert {:error, {:unexpected_token, _}} = ElixirJSON.decode(~s({"f":#{nines_5k}.5}))
+      assert {:error, {:unexpected_token, _}} = ElixirJSON.decode("[#{nines_5k}.5]")
+      assert {:error, {:unexpected_token, _}} = ElixirJSON.decode(nines_5k <> "e1")
+
+      zeros_5k = String.duplicate("0", 5_000)
+      assert ElixirJSON.decode("0." <> zeros_5k <> "1") == {:ok, 0.0}
+      assert ElixirJSON.decode("1.0e+" <> zeros_5k <> "1") == {:ok, 10.0}
+      assert ElixirJSON.decode("0." <> zeros_5k <> "e99999") == {:ok, 0.0}
+    end
+
+    test "returns error tuples and safe exception messages for malformed charlists and bitstrings" do
+      malformed_charlists = [
+        [?", 0xD800, ?"],
+        [-1],
+        [?a, :b],
+        [?a | ?b],
+        [<<0xFF>>]
+      ]
+
+      for bad <- malformed_charlists do
+        assert ElixirJSON.decode(bad) == {:error, {:unexpected_token, bad}}
+
+        err =
+          assert_raise UnexpectedTokenError, fn ->
+            ElixirJSON.decode!(bad)
+          end
+
+        msg = Exception.message(err)
+        assert String.valid?(msg)
+        assert msg =~ "Invalid JSON - unexpected token"
+      end
+
+      for bad_bin <- [<<1::1>>, <<0xFF>>, <<?", 0xFF, ?">>] do
+        err =
+          assert_raise UnexpectedTokenError, fn ->
+            ElixirJSON.decode!(bad_bin)
+          end
+
+        msg = Exception.message(err)
+        assert String.valid?(msg)
+        assert msg =~ "Invalid JSON - unexpected token"
+      end
+
+      assert Exception.message(%UnexpectedTokenError{token: "face0ff"}) ==
+               "Invalid JSON - unexpected token >>face0ff<<"
+
+      assert Exception.message(%UnexpectedTokenError{token: ~c"face0ff"}) ==
+               "Invalid JSON - unexpected token >>face0ff<<"
+
+      assert Exception.message(%EncoderError{error_info: :invalid_utf8}) ==
+               "An error occurred while encoding the JSON object >>invalid_utf8<<"
+
+      assert Exception.message(%EncoderError{error_info: {:custom, 1}}) ==
+               "An error occurred while encoding the JSON object >>{:custom, 1}<<"
+
+      assert Exception.message(%EncoderError{error_info: nil}) ==
+               "An error occurred while encoding the JSON object"
+    end
+
+    test "tracks exact end_pos for partial-prefix Parser.parse/1 across all token shapes" do
+      docs = [
+        "null",
+        "true",
+        "false",
+        "0",
+        "-0",
+        "42",
+        "-42",
+        "99999999999999999999",
+        "-99999999999999999999",
+        "0.5",
+        "-0.5",
+        "1.5",
+        "1e5",
+        "-1e5",
+        "9007199254740993.5",
+        ~S(""),
+        ~S("a"),
+        ~S("abcdefg"),
+        ~S("abcdefgh"),
+        ~S("a\nb\u272d\uD83D\uDE0D"),
+        "[]",
+        "[\n  \"a\",\n  \"b\\nc\",\n  12345678901234567890,\n  0.12345678901234567890\n]",
+        "{}",
+        "{\n    \"k\\u0041\": \"v\\n1\", \n    \"n\": 12345678901234567890,\n  \"f\": 9007199254740993.5\n  }"
+      ]
+
+      for doc <- docs do
+        expected = ElixirJSON.decode!(doc)
+        assert Parser.parse(doc <> <<0xFF>>) == {:ok, expected, <<0xFF>>}
+      end
+
+      assert Parser.parse(<<?", ?a, ?\\, ?n, 0xFF, ?", ?x>>) ==
+               {:error, {:unexpected_token, <<0xFF, ?", ?x>>}}
+    end
+
+    test "Parser.Unicode handles valid and invalid surrogate pairs" do
+      assert UnicodeParser.parse("\\u0000tail") == {:ok, <<0>>, "tail"}
+      assert UnicodeParser.parse("\\uFFFF") == {:ok, <<0xEF, 0xBF, 0xBF>>, ""}
+      assert UnicodeParser.parse("\\uD800\\uDC00") == {:ok, <<0x10000::utf8>>, ""}
+      assert UnicodeParser.parse("\\uDBFF\\uDFFF") == {:ok, <<0x10FFFF::utf8>>, ""}
+      assert UnicodeParser.parse("\\uD800\\uD800") == {:error, {:unexpected_token, "\\uD800"}}
+      assert UnicodeParser.parse("\\uDC00\\uD800") == {:error, {:unexpected_token, "DC00\\uD800"}}
+      assert UnicodeParser.parse("\\uD800\\n") == {:error, {:unexpected_token, "\\n"}}
+      assert UnicodeParser.parse("\\uD800\\u12") == {:error, :unexpected_end_of_buffer}
+      assert UnicodeParser.parse("\\uD800\\u123g") == {:error, {:unexpected_token, "g"}}
+      assert UnicodeParser.parse("\\uD800\\") == {:error, :unexpected_end_of_buffer}
+      assert UnicodeParser.parse("\\uD800") == {:error, :unexpected_end_of_buffer}
+    end
+
+    test "Encoder round-trips all 32 control characters and IEEE 754 boundary floats" do
+      for byte <- 0x00..0x1F do
+        s = "x" <> <<byte>> <> "y"
+        encoded = ElixirJSON.encode!(s)
+        refute String.contains?(encoded, <<byte>>)
+        assert ElixirJSON.decode!(encoded) == s
+      end
+
+      for f <- [
+            0.0,
+            -0.0,
+            5.0e-324,
+            2.2250738585072014e-308,
+            1.7_976_931_348_623_157e308,
+            -1.7_976_931_348_623_157e308
+          ] do
+        decoded = ElixirJSON.decode!(ElixirJSON.encode!(f))
+        assert <<decoded::float>> === <<f::float>>
+      end
+    end
+  end
+end

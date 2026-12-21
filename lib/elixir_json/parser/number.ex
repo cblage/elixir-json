@@ -84,8 +84,12 @@ defmodule ElixirJSON.Parser.Number do
   def parse_neg_zero(rest, _orig, start), do: {0, rest, start + 2}
 
   @doc false
-  def parse_pos_int(<<d, rest::binary>>, acc, orig, start, len) when d in ?0..?9,
-    do: parse_pos_int(rest, acc * 10 + (d - ?0), orig, start, len + 1)
+  def parse_pos_int(<<d, rest::binary>>, acc, orig, start, len)
+      when d in ?0..?9 and len < 18,
+      do: parse_pos_int(rest, acc * 10 + (d - ?0), orig, start, len + 1)
+
+  def parse_pos_int(<<d, rest::binary>>, _acc, orig, start, len) when d in ?0..?9,
+    do: parse_big_int(rest, orig, start, len + 1)
 
   def parse_pos_int(<<?., d, rest::binary>>, _acc, orig, start, len) when d in ?0..?9,
     do: parse_frac(rest, orig, start, len + 2)
@@ -96,8 +100,12 @@ defmodule ElixirJSON.Parser.Number do
   def parse_pos_int(rest, acc, _orig, start, len), do: {acc, rest, start + len}
 
   @doc false
-  def parse_neg_int(<<d, rest::binary>>, acc, orig, start, len) when d in ?0..?9,
-    do: parse_neg_int(rest, acc * 10 + (d - ?0), orig, start, len + 1)
+  def parse_neg_int(<<d, rest::binary>>, acc, orig, start, len)
+      when d in ?0..?9 and len < 19,
+      do: parse_neg_int(rest, acc * 10 + (d - ?0), orig, start, len + 1)
+
+  def parse_neg_int(<<d, rest::binary>>, _acc, orig, start, len) when d in ?0..?9,
+    do: parse_big_int(rest, orig, start, len + 1)
 
   def parse_neg_int(<<?., d, rest::binary>>, _acc, orig, start, len) when d in ?0..?9,
     do: parse_frac(rest, orig, start, len + 2)
@@ -106,6 +114,29 @@ defmodule ElixirJSON.Parser.Number do
     do: parse_int_exp(rest, orig, start, len, e)
 
   def parse_neg_int(rest, acc, _orig, start, len), do: {-acc, rest, start + len}
+
+  @doc false
+  def parse_big_int(<<d, rest::binary>>, orig, start, len) when d in ?0..?9,
+    do: parse_big_int(rest, orig, start, len + 1)
+
+  def parse_big_int(<<?., d, rest::binary>>, orig, start, len) when d in ?0..?9,
+    do: parse_frac(rest, orig, start, len + 2)
+
+  def parse_big_int(<<e, rest::binary>>, orig, start, len) when e in [?e, ?E],
+    do: parse_int_exp(rest, orig, start, len, e)
+
+  def parse_big_int(rest, orig, start, len),
+    do: {:erlang.binary_to_integer(binary_part(orig, start, len)), rest, start + len}
+
+  @doc false
+  def parse_frac(<<d, rest::binary>>, orig, start, len) when d in ?0..?9,
+    do: parse_frac(rest, orig, start, len + 1)
+
+  def parse_frac(<<e, rest::binary>>, orig, start, len) when e in [?e, ?E],
+    do: parse_exp_sign(rest, orig, start, len + 1)
+
+  def parse_frac(rest, orig, start, len),
+    do: {parse_float!(binary_part(orig, start, len)), rest, start + len}
 
   @doc false
   def parse_exp_sign(<<s, d, rest::binary>>, orig, start, len)
@@ -157,15 +188,6 @@ defmodule ElixirJSON.Parser.Number do
   catch
     :throw, reason -> {:error, reason}
   end
-
-  defp parse_frac(<<d, rest::binary>>, orig, start, len) when d in ?0..?9,
-    do: parse_frac(rest, orig, start, len + 1)
-
-  defp parse_frac(<<e, rest::binary>>, orig, start, len) when e in [?e, ?E],
-    do: parse_exp_sign(rest, orig, start, len + 1)
-
-  defp parse_frac(rest, orig, start, len),
-    do: {parse_float!(binary_part(orig, start, len)), rest, start + len}
 
   defp parse_exp_digits(<<d, rest::binary>>, orig, start, len) when d in ?0..?9,
     do: parse_exp_digits(rest, orig, start, len + 1)

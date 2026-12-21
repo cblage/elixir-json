@@ -82,34 +82,53 @@ defmodule ElixirJSON.Decoder.DefaultImplementations do
 
     """
     def decode(charlist) do
-      charlist
-      |> to_string()
-      |> Decoder.decode()
-      |> case do
-        {:ok, value} ->
-          {:ok, value}
+      case charlist_to_binary(charlist) do
+        {:ok, binary} ->
+          binary |> Decoder.decode() |> format_charlist_result(charlist)
 
-        {:error, error_info} when is_binary(error_info) ->
+        :error ->
           log(:debug, fn ->
-            "#{__MODULE__}.decode(#{inspect(charlist)}} failed with error: #{inspect(error_info)}"
+            "#{__MODULE__}.decode(#{inspect(charlist)}) failed with invalid charlist"
           end)
 
-          {:error, error_info |> to_charlist()}
-
-        {:error, {:unexpected_token, bin}} when is_binary(bin) ->
-          log(:debug, fn ->
-            "#{__MODULE__}.decode(#{inspect(charlist)}} failed with error: #{inspect(bin)}"
-          end)
-
-          {:error, {:unexpected_token, bin |> to_charlist()}}
-
-        e = {:error, error_info} ->
-          log(:debug, fn ->
-            "#{__MODULE__}.decode(#{inspect(charlist)}} failed with error: #{inspect(e)}"
-          end)
-
-          {:error, error_info}
+          {:error, {:unexpected_token, charlist}}
       end
+    end
+
+    defp format_charlist_result({:ok, value}, _charlist), do: {:ok, value}
+
+    defp format_charlist_result({:error, error_info}, charlist) when is_binary(error_info) do
+      log(:debug, fn ->
+        "#{__MODULE__}.decode(#{inspect(charlist)}) failed with error: #{inspect(error_info)}"
+      end)
+
+      {:error, to_charlist(error_info)}
+    end
+
+    defp format_charlist_result({:error, {:unexpected_token, bin}}, charlist)
+         when is_binary(bin) do
+      log(:debug, fn ->
+        "#{__MODULE__}.decode(#{inspect(charlist)}) failed with error: #{inspect(bin)}"
+      end)
+
+      {:error, {:unexpected_token, to_charlist(bin)}}
+    end
+
+    defp format_charlist_result({:error, error_info} = err, charlist) do
+      log(:debug, fn ->
+        "#{__MODULE__}.decode(#{inspect(charlist)}) failed with error: #{inspect(err)}"
+      end)
+
+      {:error, error_info}
+    end
+
+    defp charlist_to_binary(charlist) do
+      case :unicode.characters_to_binary(charlist) do
+        bin when is_binary(bin) -> {:ok, bin}
+        _ -> :error
+      end
+    rescue
+      ArgumentError -> :error
     end
   end
 end

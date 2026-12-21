@@ -81,22 +81,24 @@ defmodule ElixirJSON do
 
       {:error, {:unexpected_token, tok}} ->
         log(:debug, fn ->
-          "#{__MODULE__}.decode!(#{inspect(bitstring_or_char_list)}} unexpected token #{tok}"
+          "#{__MODULE__}.decode!(#{inspect(bitstring_or_char_list)}) unexpected token #{inspect(tok)}"
         end)
 
         raise ElixirJSON.Decoder.UnexpectedTokenError, token: tok
 
       {:error, :unexpected_end_of_buffer} ->
         log(:debug, fn ->
-          "#{__MODULE__}.decode!(#{inspect(bitstring_or_char_list)}} end of buffer"
+          "#{__MODULE__}.decode!(#{inspect(bitstring_or_char_list)}) end of buffer"
         end)
 
         raise ElixirJSON.Decoder.UnexpectedEndOfBufferError
 
       e ->
         log(:debug, fn ->
-          "#{__MODULE__}.decode!(#{inspect(bitstring_or_char_list)}} an unknown problem occurred #{inspect(e)}"
+          "#{__MODULE__}.decode!(#{inspect(bitstring_or_char_list)}) an unknown problem occurred #{inspect(e)}"
         end)
+
+        raise ElixirJSON.Decoder.Error
     end
   end
 end
