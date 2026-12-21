@@ -1,6 +1,6 @@
 # [Elixir JSON](https://hex.pm/packages/json)
 
-[![CI](https://github.com/cblage/elixir-json/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/cblage/elixir-json/actions/workflows/ci.yml) [![Hex.pm](https://img.shields.io/hexpm/dt/json.svg?style=flat-square)](https://hex.pm/packages/json) [![Coverage Status](https://coveralls.io/repos/github/cblage/elixir-json/badge.svg?branch=master)](https://coveralls.io/github/cblage/elixir-json?branch=master) [![Inline docs](http://inch-ci.org/github/cblage/elixir-json.svg)](http://inch-ci.org/github/cblage/elixir-json)
+[![CI](https://github.com/cblage/elixir-json/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/cblage/elixir-json/actions/workflows/ci.yml) [![Hex.pm](https://img.shields.io/hexpm/dt/json.svg?style=flat-square)](https://hex.pm/packages/json) [![Coverage Status](https://coveralls.io/repos/github/cblage/elixir-json/badge.svg?branch=main)](https://coveralls.io/github/cblage/elixir-json?branch=main) [![Inline docs](http://inch-ci.org/github/cblage/elixir-json.svg)](http://inch-ci.org/github/cblage/elixir-json)
                                                                                                                                      
 This library provides a natively implemented JSON encoder and decoder for Elixir.
 
