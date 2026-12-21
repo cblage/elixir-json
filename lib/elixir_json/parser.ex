@@ -84,16 +84,10 @@ defmodule ElixirJSON.Parser do
   @doc false
   @spec decode(binary) :: {:ok, term} | {:error, term}
   def decode(bin) when is_binary(bin) do
-    case :unicode.characters_to_binary(bin) do
-      ^bin ->
-        decode_verified(bin)
-
-      {:error, _valid_prefix, bad_rest} ->
-        decode_with_invalid_utf8(bin, bad_rest)
-
-      {:incomplete, _valid_prefix, bad_rest} ->
-        decode_with_invalid_utf8(bin, bad_rest)
-    end
+    {val, rest, _pos} = parse_value(bin, bin, 0)
+    finish_decode(rest, val)
+  catch
+    :throw, reason -> {:error, reason}
   end
 
   def decode(bitstring), do: {:error, {:unexpected_token, bitstring}}
@@ -101,17 +95,8 @@ defmodule ElixirJSON.Parser do
   @doc false
   @spec decode!(binary) :: term
   def decode!(bin) when is_binary(bin) do
-    case :unicode.characters_to_binary(bin) do
-      ^bin ->
-        {val, rest, _pos} = parse_value(bin, bin, 0)
-        finish_decode!(rest, val)
-
-      {:error, _valid_prefix, bad_rest} ->
-        raise_decode_error(decode_with_invalid_utf8(bin, bad_rest))
-
-      {:incomplete, _valid_prefix, bad_rest} ->
-        raise_decode_error(decode_with_invalid_utf8(bin, bad_rest))
-    end
+    {val, rest, _pos} = parse_value(bin, bin, 0)
+    finish_decode!(rest, val)
   catch
     :throw, :unexpected_end_of_buffer ->
       raise ElixirJSON.Decoder.UnexpectedEndOfBufferError
@@ -147,53 +132,11 @@ defmodule ElixirJSON.Parser do
   @doc false
   def parse_number(bin), do: NumberParser.parse_token(bin)
 
-  defp decode_verified(bin) do
-    {val, rest, _pos} = parse_value(bin, bin, 0)
-    finish_decode(rest, val)
-  catch
-    :throw, reason -> {:error, reason}
-  end
-
-  defp decode_with_invalid_utf8(bin, bad_rest) do
-    {_val, _rest, _end_pos} = parse_value(bin, bin, 0)
-    {:error, {:unexpected_token, bad_rest}}
-  catch
-    :throw, :unexpected_end_of_buffer -> {:error, :unexpected_end_of_buffer}
-    :throw, {:unexpected_token, token} -> {:error, {:unexpected_token, token}}
-  end
-
-  defp raise_decode_error({:error, :unexpected_end_of_buffer}) do
-    raise ElixirJSON.Decoder.UnexpectedEndOfBufferError
-  end
-
-  defp raise_decode_error({:error, {:unexpected_token, token}}) do
-    raise ElixirJSON.Decoder.UnexpectedTokenError, token: token
-  end
-
   defp run_partial(bin, fun) do
-    case :unicode.characters_to_binary(bin) do
-      ^bin ->
-        {val, rest, _pos} = fun.(bin)
-        {:ok, val, rest}
-
-      {:error, valid_prefix, bad_rest} ->
-        run_partial_checked(bin, fun, byte_size(valid_prefix), bad_rest)
-
-      {:incomplete, valid_prefix, bad_rest} ->
-        run_partial_checked(bin, fun, byte_size(valid_prefix), bad_rest)
-    end
+    {val, rest, _pos} = fun.(bin)
+    {:ok, val, rest}
   catch
     :throw, reason -> {:error, reason}
-  end
-
-  defp run_partial_checked(bin, fun, valid_len, bad_rest) do
-    {val, rest, end_pos} = fun.(bin)
-
-    if end_pos <= valid_len do
-      {:ok, val, rest}
-    else
-      {:error, {:unexpected_token, bad_rest}}
-    end
   end
 
   defp finish_decode(<<ws, rest::binary>>, val) when ws in [?\s, ?\n, ?\r, ?\t],
@@ -349,6 +292,15 @@ defmodule ElixirJSON.Parser do
 
   defp parse_arr_val_ws(bin, orig, pos, acc), do: parse_arr_val(bin, orig, pos, acc)
 
+  defp parse_arr_rest(<<",\n        ", rest::binary>>, orig, pos, acc),
+    do: parse_arr_val_ws(rest, orig, pos + 10, acc)
+
+  defp parse_arr_rest(<<",\n    ", rest::binary>>, orig, pos, acc),
+    do: parse_arr_val_ws(rest, orig, pos + 6, acc)
+
+  defp parse_arr_rest(<<",\n  ", rest::binary>>, orig, pos, acc),
+    do: parse_arr_val_ws(rest, orig, pos + 4, acc)
+
   defp parse_arr_rest(<<?,, rest::binary>>, orig, pos, acc),
     do: parse_arr_val(rest, orig, pos + 1, acc)
 
@@ -392,6 +344,15 @@ defmodule ElixirJSON.Parser do
   defp parse_obj_start(<<>>, _orig, _pos), do: throw(:unexpected_end_of_buffer)
   defp parse_obj_start(other, _orig, _pos), do: throw({:unexpected_token, other})
 
+  defp parse_obj_start_ws(<<?", rest::binary>>, orig, pos),
+    do: scan_str_key(rest, orig, pos + 1, 0, [], 0)
+
+  defp parse_obj_start_ws(<<" ", ?", rest::binary>>, orig, pos),
+    do: scan_str_key(rest, orig, pos + 2, 0, [], 0)
+
+  defp parse_obj_start_ws(<<"        ", rest::binary>>, orig, pos),
+    do: parse_obj_start_ws(rest, orig, pos + 8)
+
   defp parse_obj_start_ws(<<"    ", rest::binary>>, orig, pos),
     do: parse_obj_start_ws(rest, orig, pos + 4)
 
@@ -400,9 +361,6 @@ defmodule ElixirJSON.Parser do
 
   defp parse_obj_start_ws(<<ws, rest::binary>>, orig, pos) when ws in [?\s, ?\n, ?\r, ?\t],
     do: parse_obj_start_ws(rest, orig, pos + 1)
-
-  defp parse_obj_start_ws(<<?", rest::binary>>, orig, pos),
-    do: scan_str_key(rest, orig, pos + 1, 0, [], 0)
 
   defp parse_obj_start_ws(<<?}, rest::binary>>, _orig, pos), do: {%{}, rest, pos + 1}
   defp parse_obj_start_ws(<<>>, _orig, _pos), do: throw(:unexpected_end_of_buffer)
@@ -427,6 +385,12 @@ defmodule ElixirJSON.Parser do
   defp parse_obj_next_key(<<>>, _orig, _pos, _acc, _count), do: throw(:unexpected_end_of_buffer)
   defp parse_obj_next_key(other, _orig, _pos, _acc, _count), do: throw({:unexpected_token, other})
 
+  defp parse_obj_next_key_ws(<<?", rest::binary>>, orig, pos, acc, count),
+    do: scan_str_key(rest, orig, pos + 1, 0, acc, count)
+
+  defp parse_obj_next_key_ws(<<" ", ?", rest::binary>>, orig, pos, acc, count),
+    do: scan_str_key(rest, orig, pos + 2, 0, acc, count)
+
   defp parse_obj_next_key_ws(<<"        ", rest::binary>>, orig, pos, acc, count),
     do: parse_obj_next_key_ws(rest, orig, pos + 8, acc, count)
 
@@ -439,12 +403,6 @@ defmodule ElixirJSON.Parser do
   defp parse_obj_next_key_ws(<<ws, rest::binary>>, orig, pos, acc, count)
        when ws in [?\s, ?\n, ?\r, ?\t],
        do: parse_obj_next_key_ws(rest, orig, pos + 1, acc, count)
-
-  defp parse_obj_next_key_ws(<<" ", ?", rest::binary>>, orig, pos, acc, count),
-    do: scan_str_key(rest, orig, pos + 2, 0, acc, count)
-
-  defp parse_obj_next_key_ws(<<?", rest::binary>>, orig, pos, acc, count),
-    do: scan_str_key(rest, orig, pos + 1, 0, acc, count)
 
   defp parse_obj_next_key_ws(<<>>, _orig, _pos, _acc, _count),
     do: throw(:unexpected_end_of_buffer)
@@ -468,9 +426,6 @@ defmodule ElixirJSON.Parser do
   defp parse_colon(<<>>, _orig, _pos, _key, _acc, _count), do: throw(:unexpected_end_of_buffer)
   defp parse_colon(other, _orig, _pos, _key, _acc, _count), do: throw({:unexpected_token, other})
 
-  defp parse_obj_val(<<?", rest::binary>>, orig, pos, key, acc, count),
-    do: scan_str_obj(rest, orig, pos + 1, 0, key, acc, count)
-
   defp parse_obj_val(<<d, rest::binary>>, orig, pos, key, acc, count) when d in ?1..?9,
     do: parse_pos_int_obj(rest, d - ?0, orig, pos, 1, key, acc, count)
 
@@ -487,12 +442,12 @@ defmodule ElixirJSON.Parser do
 
   defp parse_obj_val(<<?{, rest::binary>>, orig, pos, key, acc, count) do
     {val, after_val, next_pos} = parse_obj_start(rest, orig, pos + 1)
-    parse_obj_rest(after_val, orig, next_pos, [{key, val} | acc], count + 1)
+    finish_obj_val(after_val, orig, next_pos, [{key, val} | acc], count + 1)
   end
 
   defp parse_obj_val(<<?[, rest::binary>>, orig, pos, key, acc, count) do
     {val, after_val, next_pos} = parse_arr_start(rest, orig, pos + 1)
-    parse_obj_rest(after_val, orig, next_pos, [{key, val} | acc], count + 1)
+    finish_obj_val(after_val, orig, next_pos, [{key, val} | acc], count + 1)
   end
 
   defp parse_obj_val(<<?n, ?u, ?l, ?l, rest::binary>>, orig, pos, key, acc, count),
@@ -514,6 +469,9 @@ defmodule ElixirJSON.Parser do
     finish_obj_val(after_val, orig, next_pos, [{key, val} | acc], count + 1)
   end
 
+  defp parse_obj_val(<<?", rest::binary>>, orig, pos, key, acc, count),
+    do: scan_str_obj(rest, orig, pos + 1, 0, key, acc, count)
+
   defp parse_obj_val(<<ws, rest::binary>>, orig, pos, key, acc, count)
        when ws in [?\s, ?\n, ?\r, ?\t],
        do: parse_obj_val(rest, orig, pos + 1, key, acc, count)
@@ -528,6 +486,9 @@ defmodule ElixirJSON.Parser do
 
   defp parse_obj_rest(<<?}, rest::binary>>, _orig, pos, acc, count),
     do: {finish_map(acc, count), rest, pos + 1}
+
+  defp parse_obj_rest(<<"        ", rest::binary>>, orig, pos, acc, count),
+    do: parse_obj_rest(rest, orig, pos + 8, acc, count)
 
   defp parse_obj_rest(<<"    ", rest::binary>>, orig, pos, acc, count),
     do: parse_obj_rest(rest, orig, pos + 4, acc, count)
@@ -558,22 +519,25 @@ defmodule ElixirJSON.Parser do
             finish_arr_hi: 7}
 
   defp scan_str_key(<<w::56, rest::binary>> = bin, orig, start, len, acc, count) do
-    w_low = w &&& @low7
-    ok_q = (bxor(w_low, @quot7) + @low7 ||| w) &&& @high7
-    ok_b = ((w_low + @add60_7 &&& bxor(w_low, @bslh7) + @low7) ||| w) &&& @high7
+    if (w &&& @high7) == 0 do
+      ok_q = bxor(w, @quot7) + @low7 &&& @high7
+      ok_b = w + @add60_7 &&& bxor(w, @bslh7) + @low7 &&& @high7
 
-    cond do
-      (ok_q &&& ok_b) == @high7 ->
-        scan_str_key(rest, orig, start, len + 7, acc, count)
+      cond do
+        (ok_q &&& ok_b) == @high7 ->
+          scan_str_key(rest, orig, start, len + 7, acc, count)
 
-      ok_q < ok_b and ok_q < 0x80808080000000 ->
-        finish_key_lo(bin, ok_q, orig, start, len, acc, count)
+        ok_q < ok_b and ok_q < 0x80808080000000 ->
+          finish_key_lo(bin, ok_q, orig, start, len, acc, count)
 
-      ok_q < ok_b ->
-        finish_key_hi(bin, rest, ok_q, orig, start, len, acc, count)
+        ok_q < ok_b ->
+          finish_key_hi(bin, rest, ok_q, orig, start, len, acc, count)
 
-      true ->
-        scan_str_key_tail(bin, orig, start, len, acc, count)
+        true ->
+          scan_str_key_tail(bin, orig, start, len, acc, count)
+      end
+    else
+      scan_str_key_tail(bin, orig, start, len, acc, count)
     end
   end
 
@@ -616,8 +580,13 @@ defmodule ElixirJSON.Parser do
   end
 
   defp scan_str_key_tail(<<c, rest::binary>>, orig, start, len, acc, count)
-       when c >= 0x20 and c != ?" and c != ?\\,
+       when c >= 0x20 and c < 0x80 and c != ?" and c != ?\\,
        do: scan_str_key_tail(rest, orig, start, len + 1, acc, count)
+
+  defp scan_str_key_tail(<<c, _::binary>> = bin, orig, start, len, acc, count) when c >= 0x80 do
+    {key, after_key, next_pos} = StringParser.scan_utf8(bin, orig, start, len)
+    parse_colon(after_key, orig, next_pos, key, acc, count)
+  end
 
   defp scan_str_key_tail(<<?", rest::binary>>, orig, start, len, acc, count),
     do: finish_key(rest, orig, start + len + 1, binary_part(orig, start, len), acc, count)
@@ -649,27 +618,44 @@ defmodule ElixirJSON.Parser do
     do: parse_colon(rest, orig, pos, key, acc, count)
 
   defp scan_str_obj(<<w::56, rest::binary>> = bin, orig, start, len, key, acc, count) do
-    w_low = w &&& @low7
-    ok_q = (bxor(w_low, @quot7) + @low7 ||| w) &&& @high7
-    ok_b = ((w_low + @add60_7 &&& bxor(w_low, @bslh7) + @low7) ||| w) &&& @high7
+    if (w &&& @high7) == 0 do
+      ok_q = bxor(w, @quot7) + @low7 &&& @high7
+      ok_b = w + @add60_7 &&& bxor(w, @bslh7) + @low7 &&& @high7
 
-    cond do
-      (ok_q &&& ok_b) == @high7 ->
-        scan_str_obj(rest, orig, start, len + 7, key, acc, count)
+      cond do
+        (ok_q &&& ok_b) == @high7 ->
+          scan_str_obj_14(rest, orig, start, len + 7, key, acc, count)
 
-      ok_q < ok_b and ok_q < 0x80808080000000 ->
-        finish_obj_lo(bin, ok_q, orig, start, len, key, acc, count)
+        ok_q < ok_b and ok_q < 0x80808080000000 ->
+          finish_obj_lo(bin, ok_q, orig, start, len, key, acc, count)
 
-      ok_q < ok_b ->
-        finish_obj_hi(bin, ok_q, orig, start, len, key, acc, count)
+        ok_q < ok_b ->
+          finish_obj_hi(bin, ok_q, orig, start, len, key, acc, count)
 
-      true ->
-        scan_str_obj_tail(bin, orig, start, len, key, acc, count)
+        true ->
+          scan_str_obj_tail(bin, orig, start, len, key, acc, count)
+      end
+    else
+      scan_str_obj_tail(bin, orig, start, len, key, acc, count)
     end
   end
 
   defp scan_str_obj(bin, orig, start, len, key, acc, count),
     do: scan_str_obj_tail(bin, orig, start, len, key, acc, count)
+
+  defp scan_str_obj_14(<<w1::56, w2::56, rest::binary>> = bin, orig, start, len, key, acc, count) do
+    if ((w1 ||| w2) &&& @high7) == 0 and
+         (w1 + @add60_7 &&& bxor(w1, @quot7) + @low7 &&& bxor(w1, @bslh7) + @low7 &&&
+            (w2 + @add60_7 &&& bxor(w2, @quot7) + @low7 &&& bxor(w2, @bslh7) + @low7) &&&
+            @high7) == @high7 do
+      scan_str_obj_14(rest, orig, start, len + 14, key, acc, count)
+    else
+      scan_str_obj(bin, orig, start, len, key, acc, count)
+    end
+  end
+
+  defp scan_str_obj_14(bin, orig, start, len, key, acc, count),
+    do: scan_str_obj(bin, orig, start, len, key, acc, count)
 
   defp finish_obj_lo(bin, ok_q, orig, start, len, key, acc, count) do
     cond do
@@ -715,8 +701,14 @@ defmodule ElixirJSON.Parser do
   end
 
   defp scan_str_obj_tail(<<c, rest::binary>>, orig, start, len, key, acc, count)
-       when c >= 0x20 and c != ?" and c != ?\\,
+       when c >= 0x20 and c < 0x80 and c != ?" and c != ?\\,
        do: scan_str_obj_tail(rest, orig, start, len + 1, key, acc, count)
+
+  defp scan_str_obj_tail(<<c, _::binary>> = bin, orig, start, len, key, acc, count)
+       when c >= 0x80 do
+    {val, after_val, next_pos} = StringParser.scan_utf8(bin, orig, start, len)
+    finish_obj_val(after_val, orig, next_pos, [{key, val} | acc], count + 1)
+  end
 
   defp scan_str_obj_tail(<<?", rest::binary>>, orig, start, len, key, acc, count) do
     val = binary_part(orig, start, len)
@@ -759,22 +751,25 @@ defmodule ElixirJSON.Parser do
     do: parse_obj_rest(rest, orig, pos, acc, count)
 
   defp scan_str_arr(<<w::56, rest::binary>> = bin, orig, start, len, acc) do
-    w_low = w &&& @low7
-    ok_q = (bxor(w_low, @quot7) + @low7 ||| w) &&& @high7
-    ok_b = ((w_low + @add60_7 &&& bxor(w_low, @bslh7) + @low7) ||| w) &&& @high7
+    if (w &&& @high7) == 0 do
+      ok_q = bxor(w, @quot7) + @low7 &&& @high7
+      ok_b = w + @add60_7 &&& bxor(w, @bslh7) + @low7 &&& @high7
 
-    cond do
-      (ok_q &&& ok_b) == @high7 ->
-        scan_str_arr(rest, orig, start, len + 7, acc)
+      cond do
+        (ok_q &&& ok_b) == @high7 ->
+          scan_str_arr(rest, orig, start, len + 7, acc)
 
-      ok_q < ok_b and ok_q < 0x80808080000000 ->
-        finish_arr_lo(bin, ok_q, orig, start, len, acc)
+        ok_q < ok_b and ok_q < 0x80808080000000 ->
+          finish_arr_lo(bin, ok_q, orig, start, len, acc)
 
-      ok_q < ok_b ->
-        finish_arr_hi(bin, rest, ok_q, orig, start, len, acc)
+        ok_q < ok_b ->
+          finish_arr_hi(bin, rest, ok_q, orig, start, len, acc)
 
-      true ->
-        scan_str_arr_tail(bin, orig, start, len, acc)
+        true ->
+          scan_str_arr_tail(bin, orig, start, len, acc)
+      end
+    else
+      scan_str_arr_tail(bin, orig, start, len, acc)
     end
   end
 
@@ -817,8 +812,13 @@ defmodule ElixirJSON.Parser do
   end
 
   defp scan_str_arr_tail(<<c, rest::binary>>, orig, start, len, acc)
-       when c >= 0x20 and c != ?" and c != ?\\,
+       when c >= 0x20 and c < 0x80 and c != ?" and c != ?\\,
        do: scan_str_arr_tail(rest, orig, start, len + 1, acc)
+
+  defp scan_str_arr_tail(<<c, _::binary>> = bin, orig, start, len, acc) when c >= 0x80 do
+    {val, after_val, next_pos} = StringParser.scan_utf8(bin, orig, start, len)
+    parse_arr_rest(after_val, orig, next_pos, [val | acc])
+  end
 
   defp scan_str_arr_tail(<<?", rest::binary>>, orig, start, len, acc),
     do: finish_arr_val(rest, orig, start + len + 1, [binary_part(orig, start, len) | acc])
@@ -841,11 +841,13 @@ defmodule ElixirJSON.Parser do
     do: parse_arr_rest(rest, orig, pos, acc)
 
   defp scan_str_ret(<<w::56, rest::binary>> = bin, orig, start, len) do
-    w_low = w &&& @low7
-
-    if (((w_low + @add60_7 &&& bxor(w_low, @quot7) + @low7 &&& bxor(w_low, @bslh7) + @low7) ||| w) &&&
-          @high7) == @high7 do
-      scan_str_ret(rest, orig, start, len + 7)
+    if (w &&& @high7) == 0 do
+      if (w + @add60_7 &&& bxor(w, @quot7) + @low7 &&& bxor(w, @bslh7) + @low7 &&& @high7) ==
+           @high7 do
+        scan_str_ret(rest, orig, start, len + 7)
+      else
+        scan_str_ret_tail(bin, orig, start, len)
+      end
     else
       scan_str_ret_tail(bin, orig, start, len)
     end
@@ -854,8 +856,11 @@ defmodule ElixirJSON.Parser do
   defp scan_str_ret(bin, orig, start, len), do: scan_str_ret_tail(bin, orig, start, len)
 
   defp scan_str_ret_tail(<<c, rest::binary>>, orig, start, len)
-       when c >= 0x20 and c != ?" and c != ?\\,
+       when c >= 0x20 and c < 0x80 and c != ?" and c != ?\\,
        do: scan_str_ret_tail(rest, orig, start, len + 1)
+
+  defp scan_str_ret_tail(<<c, _::binary>> = bin, orig, start, len) when c >= 0x80,
+    do: StringParser.scan_utf8(bin, orig, start, len)
 
   defp scan_str_ret_tail(<<?", rest::binary>>, orig, start, len),
     do: {binary_part(orig, start, len), rest, start + len + 1}

@@ -159,9 +159,18 @@ defmodule JSONEncodeTest do
   end
 
   test "handles escape boundaries, escaped keys, and mixed lists starting with keyword pairs" do
-    for str <- ["", "\"start", "end\"", "\"\"\\\\\n\t", "Rafaëlla\n\"🇺🇸\"\t✭"] do
+    for str <- [
+          "",
+          "\"start",
+          "end\"",
+          "\"\"\\\\\n\t",
+          "Rafaëlla\n\"🇺🇸\"\t✭",
+          "\n" <> String.duplicate("a", 80) <> "\"\"\\" <> String.duplicate("b", 80) <> "\n",
+          String.duplicate("a", 20) <> "\n" <> String.duplicate("π", 40) <> "\"end"
+        ] do
       encoded = ElixirJSON.encode!(str)
       assert ElixirJSON.decode!(encoded) == str
+      assert IO.iodata_to_binary(ElixirJSON.encode_to_iodata!(str)) == encoded
     end
 
     assert ElixirJSON.encode(%{"a\"b\nc" => 1}) == {:ok, "{\"a\\\"b\\nc\":1}"}
@@ -242,6 +251,8 @@ defmodule JSONEncodeTest do
           <<0xFF>>,
           <<0xC3>>,
           "a\n" <> <<0xFF>> <> "\"b",
+          "a\n" <> String.duplicate("x", 80) <> <<0xFF>>,
+          "\n" <> String.duplicate("x", 80) <> <<0xFF>>,
           "é" <> <<0xFF>>,
           ["ok", <<0xFF>>],
           %{<<0xFF>> => 1},

@@ -170,6 +170,22 @@ defmodule ElixirJSON.Encoder.Helpers do
 
   defp encode_iodata([], _cc), do: "[]"
 
+  defp encode_iodata(["" | tail], cc) do
+    ["[\"\"" | encode_array_rest(tail, cc)]
+  end
+
+  defp encode_iodata([head | tail], cc) when is_binary(head) do
+    ["[\"", escape_inner(head, cc), ?" | encode_array_rest(tail, cc)]
+  end
+
+  defp encode_iodata([head | tail], cc) when is_integer(head) do
+    [?[, Integer.to_string(head) | encode_array_rest(tail, cc)]
+  end
+
+  defp encode_iodata([head | tail], cc) when is_float(head) do
+    [?[, :erlang.float_to_binary(head, [:short]) | encode_array_rest(tail, cc)]
+  end
+
   defp encode_iodata([{key, _} | _] = list, cc) when is_atom(key) do
     if keyword_list?(list) do
       encode_pairs(list, cc)
@@ -283,39 +299,39 @@ defmodule ElixirJSON.Encoder.Helpers do
   end
 
   defp encode_map(map, cc) do
-    {key, value, iter} = :maps.next(:maps.iterator(map))
-    encode_iter_kv("{\"", ?{, key, value, iter, cc)
+    encode_map_loop(:maps.next(:maps.iterator(map)), cc, [?}])
   end
 
-  defp encode_map_rest(:none, _cc), do: [?}]
-
-  defp encode_map_rest({key, value, iter}, cc) do
-    encode_iter_kv(",\"", ?,, key, value, iter, cc)
-  end
-
-  @compile {:inline, encode_iter_kv: 6, encode_pair_kv: 6, encode_val_tail: 5}
-  defp encode_iter_kv(qopen, _open, key, value, iter, cc) when is_binary(key) do
+  defp encode_map_loop({key, value, iter}, cc, acc) when is_binary(key) do
     key_io = escape_inner(key, cc)
-    tail = encode_map_rest(:maps.next(iter), cc)
-    encode_val_tail(qopen, key_io, value, tail, cc)
+
+    case :maps.next(iter) do
+      :none -> encode_val_tail("{\"", key_io, value, acc, cc)
+      next -> encode_map_loop(next, cc, encode_val_tail(",\"", key_io, value, acc, cc))
+    end
   end
 
-  defp encode_iter_kv(qopen, _open, key, value, iter, cc)
+  defp encode_map_loop({key, value, iter}, cc, acc)
        when is_atom(key) and key not in [nil, true, false] do
     key_io = escape_inner(Atom.to_string(key), cc)
-    tail = encode_map_rest(:maps.next(iter), cc)
-    encode_val_tail(qopen, key_io, value, tail, cc)
+
+    case :maps.next(iter) do
+      :none -> encode_val_tail("{\"", key_io, value, acc, cc)
+      next -> encode_map_loop(next, cc, encode_val_tail(",\"", key_io, value, acc, cc))
+    end
   end
 
-  defp encode_iter_kv(_qopen, open, key, value, iter, cc) do
-    [
-      open,
-      encode_iodata(key, cc),
-      ?:,
-      encode_iodata(value, cc) | encode_map_rest(:maps.next(iter), cc)
-    ]
+  defp encode_map_loop({key, value, iter}, cc, acc) do
+    k_io = encode_iodata(key, cc)
+    v_io = encode_iodata(value, cc)
+
+    case :maps.next(iter) do
+      :none -> [?{, k_io, ?:, v_io | acc]
+      next -> encode_map_loop(next, cc, [?,, k_io, ?:, v_io | acc])
+    end
   end
 
+  @compile {:inline, encode_pair_kv: 6, encode_val_tail: 5}
   defp encode_pair_kv(qopen, _open, key, value, tail, cc) when is_binary(key) do
     encode_val_tail(qopen, escape_inner(key, cc), value, tail, cc)
   end
@@ -373,44 +389,65 @@ defmodule ElixirJSON.Encoder.Helpers do
              @high7 do
         binary
       else
-        escape_scan(binary, cc)
+        case :binary.match(binary, cc) do
+          :nomatch -> binary
+          {pos, 1} -> escape_hit(binary, pos, cc)
+        end
       end
     else
-      escape_scan(binary, cc)
-    end
-  end
-
-  defp escape_scan(binary, cc) do
-    case :binary.match(binary, cc) do
-      :nomatch -> binary
-      {pos, 1} -> escape_hit(binary, pos, cc)
+      case :binary.match(binary, cc) do
+        :nomatch -> binary
+        {pos, 1} -> escape_hit(binary, pos, cc)
+      end
     end
   end
 
   defp escape_hit(binary, pos, cc) do
     byte = :binary.at(binary, pos)
 
-    if byte >= 128 do
-      escape_utf8_hit(binary, pos)
+    if byte >= 128 or byte_size(binary) - pos >= 64 do
+      escape_bulk(binary, pos)
     else
       escape_ascii_hit(binary, pos, byte, cc)
     end
   end
 
-  defp escape_utf8_hit(binary, pos) do
-    <<_::binary-size(^pos), tail::binary>> = binary
+  defp escape_bulk(binary, pos) do
+    tail = if pos == 0, do: binary, else: binary_part(binary, pos, byte_size(binary) - pos)
 
     case :unicode.characters_to_binary(tail) do
-      ^tail -> escape_utf8_tail(binary, tail, pos, escape_pattern())
+      ^tail -> escape_bulk_matches(binary, tail, pos)
       _ -> throw({:elixir_json_encode_error, :invalid_utf8})
     end
   end
 
-  defp escape_utf8_tail(binary, tail, pos, ce) do
-    case :binary.match(tail, ce) do
-      :nomatch -> binary
-      {esc_pos, 1} -> escape_rest(binary, pos + esc_pos, ce)
+  defp escape_bulk_matches(binary, tail, pos) do
+    case :binary.matches(tail, escape_pattern()) do
+      [] ->
+        binary
+
+      matches ->
+        io = build_escaped_rev(tail, :lists.reverse(matches), byte_size(tail), [])
+        if pos == 0, do: io, else: [binary_part(binary, 0, pos) | io]
     end
+  end
+
+  defp build_escaped_rev(bin, [], next_end, acc) do
+    if next_end == 0, do: acc, else: [binary_part(bin, 0, next_end) | acc]
+  end
+
+  defp build_escaped_rev(bin, [{pos, 1} | rest], next_end, acc) do
+    esc = escape_byte(:binary.at(bin, pos))
+    after_pos = pos + 1
+
+    acc2 =
+      if after_pos == next_end do
+        [esc | acc]
+      else
+        [esc, binary_part(bin, after_pos, next_end - after_pos) | acc]
+      end
+
+    build_escaped_rev(bin, rest, pos, acc2)
   end
 
   defp escape_ascii_hit(<<_byte, rest::binary>>, 0, byte, cc) do
@@ -428,24 +465,6 @@ defmodule ElixirJSON.Encoder.Helpers do
     case :binary.match(rest, cc) do
       :nomatch -> [esc, rest]
       {next_pos, 1} -> [esc | escape_hit(rest, next_pos, cc)]
-    end
-  end
-
-  defp escape_rest(<<byte, rest::binary>>, 0, ce) do
-    finish_escape_rest(escape_byte(byte), rest, ce)
-  end
-
-  defp escape_rest(binary, pos, ce) do
-    <<prefix::binary-size(^pos), byte, rest::binary>> = binary
-    [prefix | finish_escape_rest(escape_byte(byte), rest, ce)]
-  end
-
-  defp finish_escape_rest(esc, <<>>, _ce), do: [esc]
-
-  defp finish_escape_rest(esc, rest, ce) do
-    case :binary.match(rest, ce) do
-      :nomatch -> [esc, rest]
-      {next_pos, 1} -> [esc | escape_rest(rest, next_pos, ce)]
     end
   end
 

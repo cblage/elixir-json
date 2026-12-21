@@ -149,6 +149,14 @@ defmodule RFC7159ComplianceTest do
         {~S("\u0041\u0042\u0043\u0044"), "ABCD"},
         {~S("\u0041\u0042\u0043\u0044\u0045"), "ABCDE"},
         {~S("prefix\u0041\u0042\u0043\u0044\u0045suffix"), "prefixABCDEsuffix"},
+        {~S("p\u0041\u0042"), "pAB"},
+        {~S("p\u0041\u0042\u0043\u0044"), "pABCD"},
+        {~S("p\u0041\uD83D\uDE0D"), "pA😍"},
+        {~S("p\u0041\u0042\uD83D\uDE0D"), "pAB😍"},
+        {"\"" <> String.duplicate("a", 20) <> "πΩ中文🚀" <> String.duplicate("b", 20) <> "\"",
+         String.duplicate("a", 20) <> "πΩ中文🚀" <> String.duplicate("b", 20)},
+        {"\"" <> String.duplicate("a", 10) <> "\\n" <> "πΩ" <> "\\t" <> "🚀\"",
+         String.duplicate("a", 10) <> "\nπΩ\t🚀"},
         {~S("\u0041\uD83D\uDE0D\u0042\u0043\uD83D\uDE00"), "A😍BC😀"},
         {~S("\u0041\u0042\u0043\uD83D\uDE0D"), "ABC😍"},
         {"\"" <> String.duplicate("a", 30) <> "\\n" <> String.duplicate("π", 20) <> "\\t\"",
@@ -374,6 +382,10 @@ defmodule RFC7159ComplianceTest do
         ~S("\u0041\uD800"),
         ~S("\u0041\u0042\uD800"),
         ~S("\u0041\u0042\u0043\uDC00"),
+        ~S("p\u0041\u123g"),
+        ~S("p\u0041\u0042\u123g"),
+        ~S("p\u0041\u0042\u0043\u123g"),
+        ~S("p\u0041\u0042\uD800"),
         <<?", ?\\, ?n, String.duplicate("a", 25)::binary, 0x01, ?">>,
         "\"\\uD800",
         "\"\\uD800\\",
@@ -405,6 +417,13 @@ defmodule RFC7159ComplianceTest do
         <<?", 0xE2, 0x82, ?">>,
         <<?", 0xF0, 0x9F, 0x98, ?">>,
         <<?", ?\\, ?n, 0xFF, ?">>,
+        <<?", String.duplicate("a", 16)::binary, 0xFF, ?">>,
+        <<?", String.duplicate("a", 16)::binary, 0xFF, ?\\, ?n, ?">>,
+        <<?", String.duplicate("a", 16)::binary, ?\\, ?n, 0xFF, ?">>,
+        <<?", 0xC3, ?\\, ?n, ?">>,
+        <<?{, ?", String.duplicate("k", 10)::binary, 0xFF, ?", ?:, ?1, ?}>>,
+        <<?{, ?", ?k, ?", ?:, ?", String.duplicate("v", 16)::binary, 0xFF, ?", ?}>>,
+        <<?[, ?", String.duplicate("v", 16)::binary, 0xFF, ?", ?]>>,
         <<?{, ?", 0xFF, ?", ?:, ?1, ?}>>,
         <<?[, ?", 0xFF, ?", ?]>>,
         <<0xEF, 0xBB, 0xBF>>,
@@ -548,8 +567,13 @@ defmodule RFC7159ComplianceTest do
         assert Parser.parse(doc <> <<0xFF>>) == {:ok, expected, <<0xFF>>}
       end
 
+      assert Parser.parse("\"πΩ🚀\"" <> <<0xFF>>) == {:ok, "πΩ🚀", <<0xFF>>}
+
       assert Parser.parse(<<?", ?a, ?\\, ?n, 0xFF, ?", ?x>>) ==
                {:error, {:unexpected_token, <<0xFF, ?", ?x>>}}
+
+      assert Parser.parse(<<?", 0xED, 0xA0, 0x80, ?", ?x>>) ==
+               {:error, {:unexpected_token, <<0xED, 0xA0, 0x80, ?", ?x>>}}
     end
 
     test "Parser.Unicode handles valid and invalid surrogate pairs" do
