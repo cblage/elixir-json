@@ -72,6 +72,17 @@ defmodule JSONDecodeTest do
 
     decodes("duplicate object keys (last wins)", "{\"a\": 1, \"a\": 2}", %{"a" => 2})
 
+    decodes("zero and negative zero", "[0, -0, 0.0, -0.5, 0e5]", [0, 0, 0.0, -0.5, 0.0])
+
+    decodes(
+      "long strings across swar boundaries",
+      "{\"long_object_key_0123456789\":\"long_object_value_0123456789\\nwith_escape_0123456789\",\"arr\":[\"long_array_element_0123456789\",\"short\"]}",
+      %{
+        "long_object_key_0123456789" => "long_object_value_0123456789\nwith_escape_0123456789",
+        "arr" => ["long_array_element_0123456789", "short"]
+      }
+    )
+
     decodes("unicode escape", "\"star -> \\u272d <- star\"", "star -> ✭ <- star")
 
     decodes("positive integer", "1337", 1337)
@@ -208,6 +219,50 @@ defmodule JSONDecodeTest do
       <<0xC2, 0xA0, ?1>>,
       {:unexpected_token, <<0xC2, 0xA0, ?1>>}
     )
+
+    cannot_decode("leading zero integer", "01", {:unexpected_token, "1"})
+    cannot_decode("negative leading zero integer", "-01", {:unexpected_token, "1"})
+    cannot_decode("leading zero inside array", "[01]", {:unexpected_token, "1]"})
+    cannot_decode("missing exponent digits", "1e", :unexpected_end_of_buffer)
+    cannot_decode("missing signed exponent digits", "1e+", :unexpected_end_of_buffer)
+    cannot_decode("invalid exponent token", "1eabc", {:unexpected_token, "abc"})
+    cannot_decode("float exponent overflow", "1e9999", {:unexpected_token, "1e9999"})
+    cannot_decode("float overflow in array", "[1.5e9999]", {:unexpected_token, "1.5e9999"})
+    cannot_decode("float overflow in object", "{\"a\":1e9999}", {:unexpected_token, "1e9999"})
+    cannot_decode("truncated unicode escape", "\"\\u12", :unexpected_end_of_buffer)
+    cannot_decode("lone high surrogate", "\"\\uD83D\"", {:unexpected_token, "\""})
+
+    cannot_decode(
+      "high surrogate with non-low follow-up",
+      "\"\\uD83D\\u0041\"",
+      {:unexpected_token, "\\u0041\""}
+    )
+
+    cannot_decode("lone low surrogate", "\"\\uDC00\"", {:unexpected_token, "DC00\""})
+    cannot_decode("truncated surrogate pair", "\"\\uD83D\\uDE", :unexpected_end_of_buffer)
+
+    test "handles non-binary bitstrings, partial-prefix UTF-8, and decode!/1 parity" do
+      assert ElixirJSON.decode(<<1::1>>) == {:error, {:unexpected_token, <<1::1>>}}
+      assert ElixirJSON.Parser.String.parse(<<?", "ok", ?", 0xFF>>) == {:ok, "ok", <<0xFF>>}
+
+      assert ElixirJSON.Parser.String.parse(<<?", 0xFF, ?">>) ==
+               {:error, {:unexpected_token, <<0xFF, ?">>}}
+
+      assert ElixirJSON.decode!("{\"ok\":[1,2.5,true,null]}") == %{"ok" => [1, 2.5, true, nil]}
+      assert ElixirJSON.decode!(~c"[1,2]") == [1, 2]
+
+      assert_raise ElixirJSON.Decoder.UnexpectedEndOfBufferError, fn ->
+        ElixirJSON.decode!("[1,")
+      end
+
+      assert_raise ElixirJSON.Decoder.UnexpectedTokenError, fn ->
+        ElixirJSON.decode!("{\"a\":1,}")
+      end
+
+      assert_raise ElixirJSON.Decoder.UnexpectedTokenError, fn ->
+        ElixirJSON.decode!(<<?", 0xFF, ?">>)
+      end
+    end
   end
 
   defmodule CharlistCases do
@@ -346,6 +401,13 @@ defmodule JSONDecodeTest do
     import JSONDecodeTest.DSL
 
     decodes("one emoji in bitstring", "\"\\ud83d\\ude0d\"", "😍")
+    decodes("uppercase surrogate pair in bitstring", "\"\\uD83D\\uDE0D\"", "😍")
+
+    test "Parser.Unicode handles uppercase surrogate pairs and rejects lone surrogates" do
+      assert ElixirJSON.Parser.Unicode.parse("\\uD83D\\uDE0D!") == {:ok, "😍", "!"}
+      assert ElixirJSON.Parser.Unicode.parse("\\uDC00") == {:error, {:unexpected_token, "DC00"}}
+      assert ElixirJSON.Parser.Unicode.parse("\\uD83D") == {:error, :unexpected_end_of_buffer}
+    end
 
     decodes(
       "several emojis together in bitstring",

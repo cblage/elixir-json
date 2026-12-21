@@ -21,47 +21,65 @@ defmodule ElixirJSON.Parser.Unicode do
       {:error, {:unexpected_token, "-hello"}}
 
   """
-  def parse(<<?\\, ?u, json::binary>>), do: parse_escaped_unicode_codepoint(json, 0, 0)
+  def parse(<<?\\, ?u, a, b, c, d, rest::binary>>) do
+    case decode_hex4(a, b, c, d, rest) do
+      {:ok, code} when code >= 0xD800 and code <= 0xDBFF ->
+        parse_low_surrogate(rest, code)
+
+      {:ok, code} when code >= 0xDC00 and code <= 0xDFFF ->
+        {:error, {:unexpected_token, <<a, b, c, d, rest::binary>>}}
+
+      {:ok, code} ->
+        {:ok, <<code::utf8>>, rest}
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  def parse(<<?\\, ?u, rest::binary>>), do: truncated_hex_error(rest)
   def parse(<<>>), do: {:error, :unexpected_end_of_buffer}
   def parse(json), do: {:error, {:unexpected_token, json}}
 
-  # Parsing sugorrogate pairs
-  # http://unicodebook.readthedocs.org/unicode_encodings.html
-  # Inspired by Poison's function
-  defp parse_escaped_unicode_codepoint(
-         <<?d, hex::utf8, f1, f2, ?\\, ?u, ?d, hex2::utf8, s1, s2, json::binary>>,
-         _,
-         0
-       )
-       when hex >= 56 do
-    first_part = (List.to_integer([?d, hex, f1, f2], 16) &&& 1023) <<< 10
-    second_part = List.to_integer([?d, hex2, s1, s2], 16) &&& 1023
-    complete = 0x10000 + first_part + second_part
-    {:ok, <<complete::utf8>>, json}
+  defp parse_low_surrogate(<<?\\, ?u, e, f, g, h, rest::binary>>, high) do
+    case decode_hex4(e, f, g, h, rest) do
+      {:ok, low} when low >= 0xDC00 and low <= 0xDFFF ->
+        complete = 0x10000 + ((high &&& 0x3FF) <<< 10) + (low &&& 0x3FF)
+        {:ok, <<complete::utf8>>, rest}
+
+      {:ok, _other} ->
+        {:error, {:unexpected_token, <<?\\, ?u, e, f, g, h, rest::binary>>}}
+
+      {:error, _} = error ->
+        error
+    end
   end
 
-  # parse_escaped_unicode_codepoint tries to parse
-  # a valid hexadecimal (composed of 4 characters) value that potentially
-  # represents a unicode codepoint
-  defp parse_escaped_unicode_codepoint(json, acc, chars_parsed) when 4 === chars_parsed do
-    {:ok, <<acc::utf8>>, json}
+  defp parse_low_surrogate(<<?\\, ?u, rest::binary>>, _high), do: truncated_hex_error(rest)
+  defp parse_low_surrogate(<<>>, _high), do: {:error, :unexpected_end_of_buffer}
+  defp parse_low_surrogate(<<?\\>>, _high), do: {:error, :unexpected_end_of_buffer}
+  defp parse_low_surrogate(rest, _high), do: {:error, {:unexpected_token, rest}}
+
+  defp decode_hex4(a, b, c, d, rest) do
+    with {:ok, v1} <- hex_nibble(a, <<a, b, c, d, rest::binary>>),
+         {:ok, v2} <- hex_nibble(b, <<b, c, d, rest::binary>>),
+         {:ok, v3} <- hex_nibble(c, <<c, d, rest::binary>>),
+         {:ok, v4} <- hex_nibble(d, <<d, rest::binary>>) do
+      {:ok, v1 <<< 12 ||| v2 <<< 8 ||| v3 <<< 4 ||| v4}
+    end
   end
 
-  defp parse_escaped_unicode_codepoint(<<hex::utf8, json::binary>>, acc, chars_parsed)
-       when hex in ?0..?9 do
-    parse_escaped_unicode_codepoint(json, 16 * acc + hex - ?0, chars_parsed + 1)
-  end
+  defp hex_nibble(c, _err) when c in ?0..?9, do: {:ok, c - ?0}
+  defp hex_nibble(c, _err) when c in ?a..?f, do: {:ok, c - ?a + 10}
+  defp hex_nibble(c, _err) when c in ?A..?F, do: {:ok, c - ?A + 10}
+  defp hex_nibble(_c, err), do: {:error, {:unexpected_token, err}}
 
-  defp parse_escaped_unicode_codepoint(<<hex::utf8, json::binary>>, acc, chars_parsed)
-       when hex in ?a..?f do
-    parse_escaped_unicode_codepoint(json, 16 * acc + 10 + hex - ?a, chars_parsed + 1)
-  end
+  defp truncated_hex_error(<<>>), do: {:error, :unexpected_end_of_buffer}
 
-  defp parse_escaped_unicode_codepoint(<<hex::utf8, json::binary>>, acc, chars_parsed)
-       when hex in ?A..?F do
-    parse_escaped_unicode_codepoint(json, 16 * acc + 10 + hex - ?A, chars_parsed + 1)
+  defp truncated_hex_error(<<c, rest::binary>> = bin) do
+    case hex_nibble(c, bin) do
+      {:ok, _} -> truncated_hex_error(rest)
+      {:error, _} = error -> error
+    end
   end
-
-  defp parse_escaped_unicode_codepoint(<<>>, _, _), do: {:error, :unexpected_end_of_buffer}
-  defp parse_escaped_unicode_codepoint(json, _, _), do: {:error, {:unexpected_token, json}}
 end

@@ -9,6 +9,7 @@ defmodule ElixirJSON do
 
   alias ElixirJSON.Decoder
   alias ElixirJSON.Encoder.Helpers
+  alias ElixirJSON.Parser
 
   @vsn "1.0.2"
 
@@ -46,7 +47,8 @@ defmodule ElixirJSON do
   """
   @spec decode(bitstring) :: {atom, term}
   @spec decode(charlist) :: {atom, term}
-  defdelegate decode(bitstring_or_char_list), to: Decoder
+  def decode(binary) when is_binary(binary), do: Parser.decode(binary)
+  def decode(bitstring_or_char_list), do: Decoder.decode(bitstring_or_char_list)
 
   @doc """
   Converts a valid JSON string into an Elixir term, raises errors when something bad happens
@@ -58,6 +60,16 @@ defmodule ElixirJSON do
   """
   @spec decode!(bitstring) :: term
   @spec decode!(charlist) :: term
+  def decode!(binary) when is_binary(binary) do
+    value = Parser.decode!(binary)
+
+    log(:debug, fn ->
+      "#{__MODULE__}.decode!(#{inspect(binary)}} was sucesfull: #{inspect(value)}"
+    end)
+
+    value
+  end
+
   def decode!(bitstring_or_char_list) do
     case decode(bitstring_or_char_list) do
       {:ok, value} ->
