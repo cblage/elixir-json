@@ -162,26 +162,26 @@ Measured with Benchee (`BENCH_INPUTS=all BENCH_WARMUP=1 BENCH_TIME=2 BENCH_MEMOR
 
 ### Options, Structs, and Formatter (`ExJSON` vs `Jason`)
 
-Interleaved GC-normalized median timings on the same hardware across `/2` options, built-in structs, `OrderedObject`, `Helpers`, and `ExJSON.Formatter`:
+Measured with `mix run bench/options.exs` (interleaved GC-normalized medians, `warmup=2`, `rounds=9`) on the same hardware across `/2` options, built-in structs, `OrderedObject`, `Helpers`, and `ExJSON.Formatter`:
 
 | Workload | ExJSON median | Jason median | Speedup |
 | --- | ---: | ---: | ---: |
-| `Formatter.pretty_print` (`Pokedex`) | 444 μs | 3,567 μs | 8.03x |
-| `encode!` `pretty: true` (`Pokedex`) | 686 μs | 5,058 μs | 7.37x |
-| `Formatter.minimize` (`JSON Generator Pretty`) | 718 μs | 4,862 μs | 6.77x |
-| `encode!` `maps: :strict` (`Pokedex`) | 276 μs | 1,256 μs | 4.55x |
-| `encode!` `escape: :javascript_safe` (`Giphy`) | 372 μs | 944 μs | 2.54x |
-| `decode!` `objects: :ordered_objects` (`Pokedex`) | 199 μs | 298 μs | 1.50x |
-| `decode!` `floats: :decimals` (`Pokedex`) | 233 μs | 349 μs | 1.50x |
-| `decode!` `keys: :atoms!` (`Pokedex`) | 306 μs | 410 μs | 1.34x |
-| `decode!` `strings: :copy` (`Giphy`) | 719 μs | 922 μs | 1.28x |
-| `decode!` `keys: :atoms!` (`Giphy`) | 664 μs | 832 μs | 1.25x |
-| `encode!` maps with `DateTime` + `Decimal` (x500) | 453 μs | 564 μs | 1.25x |
-| `encode!` `OrderedObject` (x500) | 445 μs | 548 μs | 1.23x |
-| `encode!` `escape: :html_safe` (`Giphy`) | 638 μs | 779 μs | 1.22x |
-| `encode!` `escape: :unicode_safe` (`UTF-8`) | 163 μs | 179 μs | 1.10x |
-| `encode!` `OrderedObject` `maps: :strict` (x500) | 855 μs | 917 μs | 1.07x |
-| `encode!` `Helpers.json_map_take` (x500) | 689 μs | 717 μs | 1.04x |
+| `Formatter.pretty_print` (`Pokedex`) | 551 μs | 3,783 μs | 6.87x |
+| `Formatter.minimize` (`JSON Generator Pretty`) | 1,014 μs | 6,660 μs | 6.57x |
+| `encode!` `pretty: true` (`Pokedex`) | 913 μs | 5,449 μs | 5.97x |
+| `encode!` `maps: :strict` (`Pokedex`) | 260 μs | 995 μs | 3.83x |
+| `encode!` `escape: :javascript_safe` (`Giphy`) | 369 μs | 736 μs | 1.99x |
+| `decode!` `objects: :ordered_objects` (`Pokedex`) | 199 μs | 372 μs | 1.87x |
+| `encode!` `OrderedObject` `maps: :strict` (x500) | 578 μs | 991 μs | 1.71x |
+| `decode!` `floats: :decimals` (`Pokedex`) | 243 μs | 413 μs | 1.70x |
+| `encode!` `OrderedObject` (x500) | 474 μs | 686 μs | 1.45x |
+| `decode!` `keys: :atoms!` (`Pokedex`) | 292 μs | 418 μs | 1.43x |
+| `encode!` `escape: :html_safe` (`Giphy`) | 740 μs | 1,025 μs | 1.39x |
+| `encode!` maps with `DateTime` + `Decimal` (x500) | 515 μs | 686 μs | 1.33x |
+| `encode!` `Helpers.json_map_take` (x500) | 412 μs | 510 μs | 1.24x |
+| `encode!` `escape: :unicode_safe` (`UTF-8`) | 170 μs | 208 μs | 1.22x |
+| `decode!` `keys: :atoms!` (`Giphy`) | 839 μs | 914 μs | 1.09x |
+| `decode!` `strings: :copy` (`Giphy`) | 1,000 μs | 1,066 μs | 1.07x |
 
 Reproduce these benchmarks locally:
 
@@ -189,6 +189,7 @@ Reproduce these benchmarks locally:
 BENCH_INPUTS=all mix run bench/decode.exs
 BENCH_INPUTS=all mix run bench/encode.exs
 BENCH_INPUTS=all BENCH_IODATA=1 mix run bench/encode.exs
+mix run bench/options.exs
 ```
 
 ## Logging

@@ -279,7 +279,7 @@ defmodule ExJSON.Encoder.Helpers do
     defp encode_struct(Decimal, val, _cc), do: [?", Decimal.to_string(val, :normal) | "\""]
   end
 
-  defp encode_struct(ExJSON.Fragment, %{encode: fun}, _cc), do: fun.(:default)
+  defp encode_struct(ExJSON.Fragment, %{encode: fun}, cc), do: fun.({:default, cc})
   defp encode_struct(ExJSON.OrderedObject, %{values: []}, _cc), do: "{}"
   defp encode_struct(ExJSON.OrderedObject, %{values: values}, cc), do: encode_pairs(values, cc)
   defp encode_struct(_mod, struct, cc), do: Iodata.encode_iodata(struct, {:default, cc})

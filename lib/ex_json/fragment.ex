@@ -30,7 +30,12 @@ defmodule ExJSON.Fragment do
   end
 
   def new(encode) when is_function(encode, 1) do
-    %__MODULE__{encode: encode}
+    %__MODULE__{
+      encode: fn
+        {:default, _cc} -> encode.(:default)
+        opts -> encode.(opts)
+      end
+    }
   end
 end
 

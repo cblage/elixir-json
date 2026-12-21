@@ -131,6 +131,9 @@ defmodule ExJSON.Helpers do
     quote do
       %Fragment{
         encode: fn
+          {:default, unquote(cc_var)} ->
+            unquote(default_iodata)
+
           :default ->
             unquote(cc_var) = EncoderHelpers.check_pattern()
             unquote(default_iodata)

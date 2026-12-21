@@ -1,6 +1,8 @@
 defmodule ExJSON.FuzzParityTest do
   use ExUnit.Case, async: true
 
+  alias ExJSON.Formatter
+  alias ExJSON.OrderedObject
   alias ExJSON.TestSupport.ReferenceJSON
 
   @seed {42, 1337, 9001}
@@ -14,6 +16,9 @@ defmodule ExJSON.FuzzParityTest do
     "\"",
     "\\",
     "/",
+    "<",
+    ">",
+    "</script>",
     "\n",
     "\n\n",
     "\r",
@@ -23,6 +28,8 @@ defmodule ExJSON.FuzzParityTest do
     <<0x00>>,
     <<0x01>>,
     <<0x1F>>,
+    <<0x2028::utf8>>,
+    <<0x2029::utf8>>,
     "é",
     "ß",
     "€",
@@ -159,6 +166,230 @@ defmodule ExJSON.FuzzParityTest do
       assert results == Enum.to_list(1..32)
     end
   end
+
+  describe "randomized /2 encode options parity with Jason" do
+    test "matches Jason across escape modes, maps: :strict, and pretty: true for maps and OrderedObjects" do
+      seed0 = :rand.seed_s(:exsss, {101, 202, 303})
+      {terms, _} = Enum.map_reduce(1..100, seed0, fn _i, rng -> gen_term(rng, 4) end)
+
+      for term <- terms do
+        assert_encode_opts_parity(term)
+        {ex_ord, js_ord} = to_ordered_pair(term)
+        assert_ordered_encode_parity(ex_ord, js_ord)
+      end
+    end
+  end
+
+  describe "randomized /2 decode options parity with Jason" do
+    test "matches Jason across strings: :copy, keys: :copy, ordered_objects, and decimals" do
+      seed0 = :rand.seed_s(:exsss, {404, 505, 606})
+      {terms, _} = Enum.map_reduce(1..100, seed0, fn _i, rng -> gen_term(rng, 4) end)
+
+      for term <- terms do
+        encoded = ExJSON.encode!(term)
+        assert ExJSON.decode!(encoded, strings: :copy) == term
+        assert ExJSON.decode!(encoded, keys: :copy) == term
+
+        ex_ord = ExJSON.decode!(encoded, objects: :ordered_objects)
+        js_ord = Jason.decode!(encoded, objects: :ordered_objects)
+        assert_ordered_parity(ex_ord, js_ord)
+        assert ExJSON.encode!(ex_ord) == encoded
+
+        ex_dec = ExJSON.decode!(encoded, floats: :decimals)
+        js_dec = Jason.decode!(encoded, floats: :decimals)
+        assert_decimal_parity(ex_dec, js_dec)
+      end
+    end
+
+    test "matches reference accept/reject across prefix truncations and 200 mutations on /2 options" do
+      opt_sets = [[strings: :copy], [objects: :ordered_objects], [floats: :decimals]]
+
+      for doc <- @rich_documents, len <- 0..(byte_size(doc) - 1), opts <- opt_sets do
+        prefix = binary_part(doc, 0, len)
+        assert_decode_opts_parity(prefix, opts)
+      end
+
+      seed0 = :rand.seed_s(:exsss, {707, 808, 909})
+      doc_count = length(@rich_documents)
+
+      Enum.reduce(1..200, seed0, fn _i, rng ->
+        {doc_idx, rng} = :rand.uniform_s(doc_count, rng)
+        doc = Enum.at(@rich_documents, doc_idx - 1)
+        {pos, rng} = :rand.uniform_s(byte_size(doc), rng)
+        {byte, rng} = :rand.uniform_s(256, rng)
+
+        idx = pos - 1
+        head = binary_part(doc, 0, idx)
+        tail = binary_part(doc, idx + 1, byte_size(doc) - idx - 1)
+        mutated = <<head::binary, byte - 1, tail::binary>>
+
+        for opts <- opt_sets, do: assert_decode_opts_parity(mutated, opts)
+        rng
+      end)
+    end
+  end
+
+  describe "randomized ExJSON.Formatter parity with Jason.Formatter" do
+    test "matches Jason.Formatter byte-for-byte across compact, pretty, multi-record, and custom opts" do
+      seed0 = :rand.seed_s(:exsss, {111, 222, 333})
+      {terms, _} = Enum.map_reduce(1..100, seed0, fn _i, rng -> gen_term(rng, 4) end)
+
+      custom_opts = [
+        indent: "\t",
+        after_colon: "",
+        line_separator: "\r\n",
+        record_separator: "\n---\n"
+      ]
+
+      for {term, idx} <- Enum.with_index(terms) do
+        compact = ExJSON.encode!(term)
+        pretty = Formatter.pretty_print(compact)
+        assert pretty == Jason.Formatter.pretty_print(compact)
+        assert IO.iodata_to_binary(Formatter.pretty_print_to_iodata(compact)) == pretty
+        assert ExJSON.decode!(pretty) == term
+
+        min_from_pretty = Formatter.minimize(pretty)
+        assert min_from_pretty == Jason.Formatter.minimize(pretty)
+        assert min_from_pretty == Formatter.minimize(compact)
+        assert IO.iodata_to_binary(Formatter.minimize_to_iodata(pretty)) == min_from_pretty
+
+        if rem(idx, 4) == 0 do
+          multi = compact <> "\n" <> pretty
+
+          assert Formatter.pretty_print(multi, custom_opts) ==
+                   Jason.Formatter.pretty_print(multi, custom_opts)
+
+          assert Formatter.minimize(multi, record_separator: "\n---\n") ==
+                   Jason.Formatter.minimize(multi, record_separator: "\n---\n")
+        end
+      end
+    end
+  end
+
+  defp assert_encode_opts_parity(term) do
+    for mode <- [:html_safe, :javascript_safe, :unicode_safe] do
+      encoded = ExJSON.encode!(term, escape: mode)
+      assert {:ok, ^encoded} = ExJSON.encode(term, escape: mode)
+      assert IO.iodata_to_binary(ExJSON.encode_to_iodata!(term, escape: mode)) == encoded
+      assert {:ok, io} = ExJSON.encode_to_iodata(term, escape: mode)
+      assert IO.iodata_to_binary(io) == encoded
+      assert ExJSON.decode!(encoded) == term
+      assert Jason.decode!(encoded) == term
+      assert_escape_invariants(encoded, mode)
+    end
+
+    strict = ExJSON.encode!(term, maps: :strict)
+    assert {:ok, ^strict} = ExJSON.encode(term, maps: :strict)
+    assert ExJSON.decode!(strict) == term
+
+    pretty = ExJSON.encode!(term, pretty: true)
+    assert {:ok, ^pretty} = ExJSON.encode(term, pretty: true)
+    assert IO.iodata_to_binary(ExJSON.encode_to_iodata!(term, pretty: true)) == pretty
+    assert ExJSON.decode!(pretty) == term
+  end
+
+  defp assert_ordered_encode_parity(ex_ord, js_ord) do
+    for opts <- [
+          [escape: :html_safe],
+          [escape: :javascript_safe],
+          [escape: :unicode_safe],
+          [maps: :strict],
+          [pretty: true]
+        ] do
+      expected = Jason.encode!(js_ord, opts)
+      assert ExJSON.encode!(ex_ord, opts) == expected
+      assert IO.iodata_to_binary(ExJSON.encode_to_iodata!(ex_ord, opts)) == expected
+    end
+  end
+
+  defp assert_escape_invariants(encoded, :html_safe) do
+    refute String.contains?(encoded, "<")
+    refute String.contains?(encoded, <<0x2028::utf8>>)
+    refute String.contains?(encoded, <<0x2029::utf8>>)
+  end
+
+  defp assert_escape_invariants(encoded, :javascript_safe) do
+    refute String.contains?(encoded, <<0x2028::utf8>>)
+    refute String.contains?(encoded, <<0x2029::utf8>>)
+  end
+
+  defp assert_escape_invariants(encoded, :unicode_safe) do
+    for <<byte <- encoded>>, do: assert(byte < 0x80)
+  end
+
+  defp assert_decode_opts_parity(input, opts) do
+    case {ExJSON.decode(input, opts), ReferenceJSON.decode(input)} do
+      {{:ok, _val}, {:ok, _ref_val}} ->
+        _ = ExJSON.decode!(input, opts)
+        :ok
+
+      {{:error, _}, {:error, _}} ->
+        assert_raise_decoder_opts_error(input, opts)
+
+      {ex_res, ref_res} ->
+        flunk(
+          "options parity mismatch (#{inspect(opts)}) for #{inspect(input)}: " <>
+            "ExJSON=#{inspect(ex_res)}, reference=#{inspect(ref_res)}"
+        )
+    end
+  end
+
+  defp assert_raise_decoder_opts_error(input, opts) do
+    ExJSON.decode!(input, opts)
+    flunk("expected ExJSON.decode!/2 (#{inspect(opts)}) to raise for #{inspect(input)}")
+  rescue
+    ExJSON.Decoder.UnexpectedEndOfBufferError -> :ok
+    ExJSON.Decoder.UnexpectedTokenError -> :ok
+  end
+
+  defp to_ordered_pair(map) when is_map(map) do
+    sorted = map |> Map.to_list() |> Enum.sort_by(&elem(&1, 0))
+
+    {ex_vals, js_vals} =
+      Enum.map(sorted, fn {k, v} ->
+        {ev, jv} = to_ordered_pair(v)
+        {{k, ev}, {k, jv}}
+      end)
+      |> Enum.unzip()
+
+    {OrderedObject.new(ex_vals), Jason.OrderedObject.new(js_vals)}
+  end
+
+  defp to_ordered_pair(list) when is_list(list) do
+    list |> Enum.map(&to_ordered_pair/1) |> Enum.unzip()
+  end
+
+  defp to_ordered_pair(scalar), do: {scalar, scalar}
+
+  defp assert_ordered_parity(%OrderedObject{values: v1}, %Jason.OrderedObject{values: v2}) do
+    assert length(v1) == length(v2)
+
+    for {{k1, x1}, {k2, x2}} <- Enum.zip(v1, v2) do
+      assert k1 == k2
+      assert_ordered_parity(x1, x2)
+    end
+  end
+
+  defp assert_ordered_parity(l1, l2) when is_list(l1) and is_list(l2) do
+    assert length(l1) == length(l2)
+    for {x1, x2} <- Enum.zip(l1, l2), do: assert_ordered_parity(x1, x2)
+  end
+
+  defp assert_ordered_parity(a, b), do: assert(a == b)
+
+  defp assert_decimal_parity(%Decimal{} = a, %Decimal{} = b), do: assert(Decimal.equal?(a, b))
+
+  defp assert_decimal_parity(m1, m2) when is_map(m1) and is_map(m2) do
+    assert map_size(m1) == map_size(m2)
+    for {k, v1} <- m1, do: assert_decimal_parity(v1, Map.fetch!(m2, k))
+  end
+
+  defp assert_decimal_parity(l1, l2) when is_list(l1) and is_list(l2) do
+    assert length(l1) == length(l2)
+    for {x1, x2} <- Enum.zip(l1, l2), do: assert_decimal_parity(x1, x2)
+  end
+
+  defp assert_decimal_parity(a, b), do: assert(a == b)
 
   defp assert_decode_parity(input) do
     case {ExJSON.decode(input), ReferenceJSON.decode(input)} do
