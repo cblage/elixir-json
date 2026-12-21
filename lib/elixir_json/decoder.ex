@@ -42,42 +42,41 @@ defmodule ElixirJSON.Decoder.DefaultImplementations do
       log(:debug, fn -> "#{__MODULE__}.decode(#{inspect(bitstring)}) starting..." end)
 
       bitstring
-      |> String.trim()
+      |> skip_whitespace()
       |> Parser.parse()
       |> case do
         {:error, error_info} ->
           log(:debug, fn ->
-            "#{__MODULE__}.decode(#{inspect(bitstring)}} failed with error: #{inspect(error_info)}"
+            "#{__MODULE__}.decode(#{inspect(bitstring)}) failed with error: #{inspect(error_info)}"
           end)
 
           {:error, error_info}
 
         {:ok, value, rest} ->
-          log(:debug, fn ->
-            "#{__MODULE__}.decode(#{inspect(bitstring)}) trimming remainder of JSON payload #{inspect(rest)}..."
-          end)
-
-          case rest |> String.trim() do
-            <<>> ->
-              log(:debug, fn ->
-                "#{__MODULE__}.decode(#{inspect(bitstring)}) successfully trimmed remainder JSON payload!"
-              end)
-
-              log(:debug, fn ->
-                "#{__MODULE__}.decode(#{inspect(bitstring)}) returning {:ok. #{inspect(value)}}"
-              end)
-
-              {:ok, value}
-
-            rest ->
-              log(:debug, fn ->
-                "#{__MODULE__}.decode(#{inspect(bitstring)}} failed consume entire buffer: #{rest}"
-              end)
-
-              {:error, {:unexpected_token, rest}}
-          end
+          finish_decode(bitstring, value, skip_whitespace(rest))
       end
     end
+
+    defp finish_decode(bitstring, value, <<>>) do
+      log(:debug, fn ->
+        "#{__MODULE__}.decode(#{inspect(bitstring)}) returning {:ok, #{inspect(value)}}"
+      end)
+
+      {:ok, value}
+    end
+
+    defp finish_decode(bitstring, _value, rest) do
+      log(:debug, fn ->
+        "#{__MODULE__}.decode(#{inspect(bitstring)}) failed to consume entire buffer: #{inspect(rest)}"
+      end)
+
+      {:error, {:unexpected_token, rest}}
+    end
+
+    defp skip_whitespace(<<c, rest::binary>>) when c in [?\s, ?\n, ?\r, ?\t],
+      do: skip_whitespace(rest)
+
+    defp skip_whitespace(bin), do: bin
   end
 
   defimpl ElixirJSON.Decoder, for: List do

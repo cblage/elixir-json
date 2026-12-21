@@ -66,9 +66,11 @@ defmodule JSONDecodeTest do
 
     decodes(
       "control characters",
-      "\"tab\\tnewline\\ncarriage return\\rform feed\\fend\"",
-      "tab\tnewline\ncarriage return\rform feed\fend"
+      "\"tab\\tnewline\\ncarriage return\\rform feed\\fbackspace\\bend\"",
+      "tab\tnewline\ncarriage return\rform feed\fbackspace\bend"
     )
+
+    decodes("duplicate object keys (last wins)", "{\"a\": 1, \"a\": 2}", %{"a" => 2})
 
     decodes("unicode escape", "\"star -> \\u272d <- star\"", "star -> ✭ <- star")
 
@@ -176,6 +178,35 @@ defmodule JSONDecodeTest do
       "object with missing colon",
       "{\"foo\" \"bar\"}",
       {:unexpected_token, "\"bar\"}"}
+    )
+
+    cannot_decode("invalid string escape", "\"bad\\xescape\"", {:unexpected_token, "\\xescape\""})
+    cannot_decode("unterminated string escape", "\"abc\\", :unexpected_end_of_buffer)
+    cannot_decode("unescaped control char", "\"line1\nline2\"", {:unexpected_token, "\nline2\""})
+
+    cannot_decode(
+      "invalid utf8 in string",
+      <<?", 0xFF, ?">>,
+      {:unexpected_token, <<0xFF, ?">>}
+    )
+
+    cannot_decode("array with missing comma", "[1 2]", {:unexpected_token, "2]"})
+    cannot_decode("array with trailing comma", "[1,]", {:unexpected_token, "]"})
+    cannot_decode("array unterminated after comma", "[1,", :unexpected_end_of_buffer)
+
+    cannot_decode(
+      "object with missing comma",
+      "{\"a\": 1 \"b\": 2}",
+      {:unexpected_token, "\"b\": 2}"}
+    )
+
+    cannot_decode("object with trailing comma", "{\"a\": 1,}", {:unexpected_token, "}"})
+    cannot_decode("object unterminated after comma", "{\"a\": 1,", :unexpected_end_of_buffer)
+
+    cannot_decode(
+      "non-json unicode whitespace",
+      <<0xC2, 0xA0, ?1>>,
+      {:unexpected_token, <<0xC2, 0xA0, ?1>>}
     )
   end
 
@@ -329,5 +360,52 @@ defmodule JSONDecodeTest do
       ~c"\"\\ud83d\\ude19\\ud83d\\udc8b\\ud83d\\udc60\\ud83d\\udc96\\ud83d\\udca3\\ud83d\\ude3b\"",
       "😙💋👠💖💣😻"
     )
+  end
+
+  defmodule LoggerCases do
+    use ExUnit.Case, async: false
+    require Logger
+    import ElixirJSON.Logger
+
+    setup do
+      original = Application.fetch_env(:json, :log_level)
+
+      on_exit(fn ->
+        case original do
+          {:ok, value} -> Application.put_env(:json, :log_level, value)
+          :error -> Application.delete_env(:json, :log_level)
+        end
+      end)
+
+      :ok
+    end
+
+    test "allowed_levels and enabled? respect configured :log_level" do
+      Application.put_env(:json, :log_level, :error)
+      assert ElixirJSON.Logger.allowed_levels() == [:error]
+      assert ElixirJSON.Logger.enabled?(:error)
+      refute ElixirJSON.Logger.enabled?(:warn)
+      refute ElixirJSON.Logger.enabled?(:info)
+      refute ElixirJSON.Logger.enabled?(:debug)
+
+      Application.put_env(:json, :log_level, :debug)
+      assert ElixirJSON.Logger.allowed_levels() == [:error, :warn, :info, :debug]
+      assert ElixirJSON.Logger.enabled?(:debug)
+    end
+
+    test "log macro does not evaluate message expression when disabled" do
+      Application.put_env(:json, :log_level, :error)
+
+      assert :ok ==
+               log(:debug, fn ->
+                 send(self(), :closure_called)
+                 "debug"
+               end)
+
+      assert :ok == log(:debug, inspect(send(self(), :expr_evaluated)))
+
+      refute_received :closure_called
+      refute_received :expr_evaluated
+    end
   end
 end

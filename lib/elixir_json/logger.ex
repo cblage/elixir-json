@@ -16,18 +16,26 @@ defmodule ElixirJSON.Logger do
 
   @spec allowed_levels() :: [Logger.level()]
   def allowed_levels() do
-    json_log_level = Application.get_env(:json, :log_level, :info)
-
-    @log_levels
-    |> Enum.reduce_while([], fn
-      ^json_log_level, acc ->
-        {:halt, [json_log_level | acc]}
-
-      l, acc ->
-        {:cont, [l | acc]}
-    end)
-    |> Enum.reverse()
+    case Application.get_env(:json, :log_level, :info) do
+      :error -> [:error]
+      :warn -> [:error, :warn]
+      :info -> [:error, :warn, :info]
+      :debug -> [:error, :warn, :info, :debug]
+      _ -> @log_levels
+    end
   end
+
+  @doc false
+  @spec enabled?(Logger.level()) :: boolean()
+  def enabled?(level) do
+    level_enabled?(level, Application.get_env(:json, :log_level, :info))
+  end
+
+  defp level_enabled?(:error, _configured), do: true
+  defp level_enabled?(:warn, configured), do: configured != :error
+  defp level_enabled?(:info, configured), do: configured not in [:error, :warn]
+  defp level_enabled?(:debug, configured), do: configured not in [:error, :warn, :info]
+  defp level_enabled?(_level, _configured), do: false
 
   @doc """
   Logs given message to logger at given log level
@@ -39,9 +47,11 @@ defmodule ElixirJSON.Logger do
   - `:error` - only :error messages are logged
   """
   defmacro log(level, message) do
-    quote bind_quoted: [level: level, message: message] do
-      if level in ElixirJSON.Logger.allowed_levels() do
-        Logger.log(level, message)
+    quote do
+      level = unquote(level)
+
+      if ElixirJSON.Logger.enabled?(level) do
+        Logger.log(level, unquote(message))
       else
         :ok
       end

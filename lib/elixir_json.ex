@@ -8,7 +8,7 @@ defmodule ElixirJSON do
   import ElixirJSON.Logger
 
   alias ElixirJSON.Decoder
-  alias ElixirJSON.Encoder
+  alias ElixirJSON.Encoder.Helpers
 
   @vsn "1.0.2"
 
@@ -21,8 +21,8 @@ defmodule ElixirJSON do
       {:ok, "{\\\"result\\\":\\\"this will be a JSON result\\\"}"}
 
   """
-  @spec encode(term) :: {atom, bitstring}
-  defdelegate encode(term), to: Encoder
+  @spec encode(term) :: {:ok, binary} | {:error, term}
+  defdelegate encode(term), to: Helpers
 
   @doc """
   Returns a JSON string representation of the Elixir term, raises errors when something bad happens
@@ -33,14 +33,8 @@ defmodule ElixirJSON do
       "{\\\"result\\\":\\\"this will be a JSON result\\\"}"
 
   """
-  @spec encode!(term) :: bitstring
-  def encode!(term) do
-    case encode(term) do
-      {:ok, value} -> value
-      {:error, error_info} -> raise ElixirJSON.Encoder.Error, error_info: error_info
-      _ -> raise ElixirJSON.Encoder.Error
-    end
-  end
+  @spec encode!(term) :: binary
+  defdelegate encode!(term), to: Helpers
 
   @doc """
   Converts a valid JSON string into an Elixir term

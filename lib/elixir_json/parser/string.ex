@@ -40,58 +40,74 @@ defmodule ElixirJSON.Parser.String do
       iex> ElixirJSON.Parser.String.parse "\\\"Éloise woot\\\" Éloise"
       {:ok, "Éloise woot", " Éloise"}
   """
-  def parse(<<?"::utf8, json::binary>>), do: parse_string_contents(json, [])
+  def parse(<<?", json::binary>>), do: parse_string_contents(json, <<>>)
   def parse(<<>>), do: {:error, :unexpected_end_of_buffer}
   def parse(json), do: {:error, {:unexpected_token, json}}
 
-  # stop conditions
-  defp parse_string_contents(<<>>, _), do: {:error, :unexpected_end_of_buffer}
+  defp parse_string_contents(<<>>, _acc), do: {:error, :unexpected_end_of_buffer}
 
-  # found the closing ", lets reverse the acc and encode it as a string!
-  defp parse_string_contents(<<?"::utf8, json::binary>>, acc) do
-    encoded = acc |> Enum.reverse() |> List.to_string()
-    {:ok, encoded, json}
+  defp parse_string_contents(<<?", rest::binary>>, acc) do
+    {:ok, acc, rest}
   end
-
-  # parsing
-  defp parse_string_contents(<<?\\, ?f, json::binary>>, acc),
-    do: parse_string_contents(json, [?\f | acc])
-
-  defp parse_string_contents(<<?\\, ?n, json::binary>>, acc),
-    do: parse_string_contents(json, [?\n | acc])
-
-  defp parse_string_contents(<<?\\, ?r, json::binary>>, acc),
-    do: parse_string_contents(json, [?\r | acc])
-
-  defp parse_string_contents(<<?\\, ?t, json::binary>>, acc),
-    do: parse_string_contents(json, [?\t | acc])
-
-  defp parse_string_contents(<<?\\, ?", json::binary>>, acc),
-    do: parse_string_contents(json, [?" | acc])
-
-  defp parse_string_contents(<<?\\, ?\\, json::binary>>, acc),
-    do: parse_string_contents(json, [?\\ | acc])
-
-  defp parse_string_contents(<<?\\, ?/, json::binary>>, acc),
-    do: parse_string_contents(json, [?/ | acc])
 
   defp parse_string_contents(<<?\\, ?u, _::binary>> = bin, acc) do
     case UnicodeParser.parse(bin) do
-      {:error, error_info} ->
-        {:error, error_info}
+      {:ok, <<_::utf8>> = decoded, after_codepoint} ->
+        parse_string_contents(after_codepoint, <<acc::binary, decoded::binary>>)
 
-      {:ok, decoded_unicode_codepoint, after_codepoint} ->
-        case decoded_unicode_codepoint do
-          <<_::utf8>> ->
-            parse_string_contents(after_codepoint, [decoded_unicode_codepoint | acc])
+      {:ok, _other, _after_codepoint} ->
+        {:error, {:unexpected_token, bin}}
 
-          _ ->
-            {:error, {:unexpected_token, bin}}
-        end
+      {:error, _} = error ->
+        error
     end
   end
 
-  defp parse_string_contents(<<char::utf8, json::binary>>, acc) do
-    parse_string_contents(json, [char | acc])
+  defp parse_string_contents(<<?\\, rest::binary>>, acc) do
+    parse_escape(rest, acc)
   end
+
+  defp parse_string_contents(<<char, rest::binary>>, acc) when char >= 0x20 and char < 0x80 do
+    parse_string_contents(rest, <<acc::binary, char>>)
+  end
+
+  defp parse_string_contents(<<char, _::binary>> = bin, _acc) when char < 0x20 do
+    {:error, {:unexpected_token, bin}}
+  end
+
+  defp parse_string_contents(<<char::utf8, rest::binary>>, acc) do
+    parse_string_contents(rest, <<acc::binary, char::utf8>>)
+  end
+
+  defp parse_string_contents(bin, _acc) do
+    {:error, {:unexpected_token, bin}}
+  end
+
+  defp parse_escape(<<?", rest::binary>>, acc),
+    do: parse_string_contents(rest, <<acc::binary, ?">>)
+
+  defp parse_escape(<<?\\, rest::binary>>, acc),
+    do: parse_string_contents(rest, <<acc::binary, ?\\>>)
+
+  defp parse_escape(<<?/, rest::binary>>, acc),
+    do: parse_string_contents(rest, <<acc::binary, ?/>>)
+
+  defp parse_escape(<<?b, rest::binary>>, acc),
+    do: parse_string_contents(rest, <<acc::binary, ?\b>>)
+
+  defp parse_escape(<<?f, rest::binary>>, acc),
+    do: parse_string_contents(rest, <<acc::binary, ?\f>>)
+
+  defp parse_escape(<<?n, rest::binary>>, acc),
+    do: parse_string_contents(rest, <<acc::binary, ?\n>>)
+
+  defp parse_escape(<<?r, rest::binary>>, acc),
+    do: parse_string_contents(rest, <<acc::binary, ?\r>>)
+
+  defp parse_escape(<<?t, rest::binary>>, acc),
+    do: parse_string_contents(rest, <<acc::binary, ?\t>>)
+
+  defp parse_escape(<<>>, _acc), do: {:error, :unexpected_end_of_buffer}
+
+  defp parse_escape(rest, _acc), do: {:error, {:unexpected_token, <<?\\, rest::binary>>}}
 end

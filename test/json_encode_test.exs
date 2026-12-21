@@ -89,4 +89,59 @@ defmodule JSONEncodeTest do
     assert ElixirJSON.decode(encoded) ==
              {:ok, %{"__struct__" => "Elixir.JSONEncodeTest.User", "age" => 27, "name" => "John"}}
   end
+
+  test "convert floats, tuples, empty containers, and utf8 strings into correct JSON" do
+    assert ElixirJSON.encode(0.0) == {:ok, "0.0"}
+    assert ElixirJSON.encode(13.37) == {:ok, "13.37"}
+    assert ElixirJSON.encode({}) == {:ok, "[]"}
+    assert ElixirJSON.encode({1, :two, "three"}) == {:ok, "[1,\"two\",\"three\"]"}
+    assert ElixirJSON.encode(%{}) == {:ok, "{}"}
+    assert ElixirJSON.encode([]) == {:ok, "[]"}
+    assert ElixirJSON.encode("Rafaëlla 🇺🇸 ✭") == {:ok, "\"Rafaëlla 🇺🇸 ✭\""}
+  end
+
+  test "escapes quotes, backslashes, and ascii control characters" do
+    input = "\"\\\b\f\n\r\t" <> <<0x00, 0x0B, 0x1F>>
+    assert ElixirJSON.encode(input) == {:ok, "\"\\\"\\\\\\b\\f\\n\\r\\t\\u0000\\u000B\\u001F\""}
+    assert ElixirJSON.decode!(ElixirJSON.encode!(input)) == input
+  end
+
+  test "delegates structs and non-built-in terms through ElixirJSON.Encoder protocol fallback" do
+    assert {:ok, encoded} = ElixirJSON.encode(%{users: [%User{}]})
+
+    assert ElixirJSON.decode(encoded) ==
+             {:ok,
+              %{
+                "users" => [
+                  %{"__struct__" => "Elixir.JSONEncodeTest.User", "age" => 27, "name" => "John"}
+                ]
+              }}
+
+    pid = self()
+    assert ElixirJSON.encode(pid) == {:ok, "\"#{inspect(pid)}\""}
+    assert ElixirJSON.Encoder.encode(pid) == ElixirJSON.encode(pid)
+  end
+
+  test "returns and propagates errors for invalid utf8 binaries and non-binary bitstrings" do
+    assert ElixirJSON.encode(<<0xFF>>) == {:error, :invalid_utf8}
+    assert ElixirJSON.Encoder.encode(<<0xFF>>) == {:error, :invalid_utf8}
+    assert ElixirJSON.encode(%{nested: [<<0xFF>>]}) == {:error, :invalid_utf8}
+    assert ElixirJSON.encode(<<1::1>>) == {:error, :invalid_bitstring}
+    assert ElixirJSON.Encoder.encode(<<1::1>>) == {:error, :invalid_bitstring}
+    assert ElixirJSON.encode([<<1::1>>]) == {:error, :invalid_bitstring}
+
+    assert_raise ElixirJSON.Encoder.Error, ~r/invalid_utf8/, fn ->
+      ElixirJSON.encode!(%{nested: <<0xFF>>})
+    end
+
+    assert_raise ElixirJSON.Encoder.Error, ~r/invalid_bitstring/, fn ->
+      ElixirJSON.encode!(<<1::1>>)
+    end
+  end
+
+  test "direct ElixirJSON.Encoder.encode/1 matches ElixirJSON.encode/1 for built-in types" do
+    for term <- [nil, true, false, :atom, 42, 3.14, "hello\n", [1, 2], {1, 2}, [a: 1], %{a: 1}] do
+      assert ElixirJSON.Encoder.encode(term) == ElixirJSON.encode(term)
+    end
+  end
 end

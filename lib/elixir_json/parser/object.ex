@@ -29,64 +29,58 @@ defmodule ElixirJSON.Parser.Object do
       {:ok, Enum.into([{"result", "this will be a elixir result"}], Map.new), " lalal"}
   """
   def parse(<<?{, rest::binary>>) do
-    rest
-    |> String.trim()
-    |> parse_object_contents()
+    case skip_whitespace(rest) do
+      <<?}, after_close::binary>> -> {:ok, %{}, after_close}
+      <<>> -> {:error, :unexpected_end_of_buffer}
+      trimmed -> parse_object_pair(trimmed, [])
+    end
   end
 
   def parse(<<>>), do: {:error, :unexpected_end_of_buffer}
   def parse(json), do: {:error, {:unexpected_token, json}}
 
-  # Object Parsing
-  defp parse_object_key(json) do
+  defp parse_object_pair(<<?", _::binary>> = json, acc) do
     case Parser.String.parse(json) do
-      {:error, error_info} ->
-        {:error, error_info}
-
       {:ok, key, after_key} ->
-        case String.trim(after_key) do
-          <<?:, after_colon::binary>> ->
-            {:ok, key, String.trim(after_colon)}
+        parse_colon(skip_whitespace(after_key), key, acc)
 
-          <<>> ->
-            {:error, :unexpected_end_of_buffer}
-
-          _ ->
-            {:error, {:unexpected_token, String.trim(after_key)}}
-        end
+      {:error, _} = error ->
+        error
     end
   end
 
-  defp parse_object_value(acc, key, after_key) do
-    case Parser.parse(after_key) do
-      {:error, error_info} ->
-        {:error, error_info}
+  defp parse_object_pair(<<>>, _acc), do: {:error, :unexpected_end_of_buffer}
+  defp parse_object_pair(json, _acc), do: {:error, {:unexpected_token, json}}
 
+  defp parse_colon(<<?:, after_colon::binary>>, key, acc) do
+    case Parser.parse(skip_whitespace(after_colon)) do
       {:ok, value, after_value} ->
-        acc = Map.put(acc, key, value)
+        parse_after_value(skip_whitespace(after_value), [{key, value} | acc])
 
-        after_value
-        |> String.trim()
-        |> case do
-          <<?,, after_comma::binary>> ->
-            parse_object_contents(acc, String.trim(after_comma))
-
-          rest ->
-            parse_object_contents(acc, rest)
-        end
+      {:error, _} = error ->
+        error
     end
   end
 
-  defp parse_object_contents(json), do: parse_object_contents(Map.new(), json)
+  defp parse_colon(<<>>, _key, _acc), do: {:error, :unexpected_end_of_buffer}
+  defp parse_colon(other, _key, _acc), do: {:error, {:unexpected_token, other}}
 
-  defp parse_object_contents(acc, <<?", _::binary>> = bin) do
-    case parse_object_key(bin) do
-      {:error, error_info} -> {:error, error_info}
-      {:ok, key, after_key} -> parse_object_value(acc, key, after_key)
+  defp parse_after_value(<<?,, after_comma::binary>>, acc) do
+    case skip_whitespace(after_comma) do
+      <<>> -> {:error, :unexpected_end_of_buffer}
+      next_json -> parse_object_pair(next_json, acc)
     end
   end
 
-  defp parse_object_contents(acc, <<?}, rest::binary>>), do: {:ok, acc, rest}
-  defp parse_object_contents(_, <<>>), do: {:error, :unexpected_end_of_buffer}
-  defp parse_object_contents(_, json), do: {:error, {:unexpected_token, json}}
+  defp parse_after_value(<<?}, rest::binary>>, acc) do
+    {:ok, :maps.from_list(:lists.reverse(acc)), rest}
+  end
+
+  defp parse_after_value(<<>>, _acc), do: {:error, :unexpected_end_of_buffer}
+  defp parse_after_value(other, _acc), do: {:error, {:unexpected_token, other}}
+
+  defp skip_whitespace(<<c, rest::binary>>) when c in [?\s, ?\n, ?\r, ?\t],
+    do: skip_whitespace(rest)
+
+  defp skip_whitespace(bin), do: bin
 end

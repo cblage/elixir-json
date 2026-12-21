@@ -2,7 +2,7 @@ defimpl ElixirJSON.Encoder, for: Tuple do
   @doc """
   Encodes an Elixir tuple into a JSON array
   """
-  def encode(term), do: term |> Tuple.to_list() |> ElixirJSON.Encoder.Helpers.enum_encode()
+  def encode(term), do: ElixirJSON.Encoder.Helpers.encode(term)
 
   @doc """
   Returns an atom that represents the JSON type for the term
@@ -50,12 +50,23 @@ defimpl ElixirJSON.Encoder, for: List do
   end
 end
 
-defimpl ElixirJSON.Encoder, for: [Integer, Float] do
+defimpl ElixirJSON.Encoder, for: Integer do
   @doc """
-  Converts Elixir Integer and Floats into JSON Numbers
+  Converts Elixir Integers into JSON Numbers
   """
-  # Elixir converts octal, etc into decimal when putting in strings
-  def encode(number), do: {:ok, "#{number}"}
+  def encode(number), do: {:ok, Integer.to_string(number)}
+
+  @doc """
+  Returns an atom that represents the JSON type for the term
+  """
+  def typeof(_), do: :number
+end
+
+defimpl ElixirJSON.Encoder, for: Float do
+  @doc """
+  Converts Elixir Floats into JSON Numbers
+  """
+  def encode(number), do: {:ok, :erlang.float_to_binary(number, [:short])}
 
   @doc """
   Returns an atom that represents the JSON type for the term
@@ -70,7 +81,9 @@ defimpl ElixirJSON.Encoder, for: Atom do
   def encode(nil), do: {:ok, "null"}
   def encode(false), do: {:ok, "false"}
   def encode(true), do: {:ok, "true"}
-  def encode(atom) when is_atom(atom), do: atom |> Atom.to_string() |> ElixirJSON.Encoder.encode()
+
+  def encode(atom) when is_atom(atom),
+    do: atom |> Atom.to_string() |> ElixirJSON.Encoder.Helpers.encode_string()
 
   @doc """
   Returns an atom that represents the JSON type for the term
@@ -81,50 +94,13 @@ defimpl ElixirJSON.Encoder, for: Atom do
 end
 
 defimpl ElixirJSON.Encoder, for: BitString do
-  # 32 = ascii space, cleaner than using "? ", I think
-  @acii_space 32
-
   @doc """
   Converts Elixir String into JSON String
   """
-  def encode(bitstring), do: {:ok, <<?">> <> encode_binary_recursive(bitstring, []) <> <<?">>}
+  def encode(bitstring) when is_binary(bitstring),
+    do: ElixirJSON.Encoder.Helpers.encode_string(bitstring)
 
-  defp encode_binary_recursive(<<head::utf8, tail::binary>>, acc) do
-    encode_binary_recursive(tail, encode_binary_character(head, acc))
-  end
-
-  # stop cond
-  defp encode_binary_recursive(<<>>, acc), do: acc |> Enum.reverse() |> to_string
-
-  defp encode_binary_character(?", acc), do: [?", ?\\ | acc]
-  defp encode_binary_character(?\b, acc), do: [?b, ?\\ | acc]
-  defp encode_binary_character(?\f, acc), do: [?f, ?\\ | acc]
-  defp encode_binary_character(?\n, acc), do: [?n, ?\\ | acc]
-  defp encode_binary_character(?\r, acc), do: [?r, ?\\ | acc]
-  defp encode_binary_character(?\t, acc), do: [?t, ?\\ | acc]
-  defp encode_binary_character(?\\, acc), do: [?\\, ?\\ | acc]
-
-  defp encode_binary_character(char, acc) when is_number(char) and char < @acii_space do
-    encode_hexadecimal_unicode_control_character(char, [?u, ?\\ | acc])
-  end
-
-  # anything else besides these control characters, just let it through
-  defp encode_binary_character(char, acc) when is_number(char), do: [char | acc]
-
-  defp encode_hexadecimal_unicode_control_character(char, acc) when is_number(char) do
-    [
-      char
-      |> Integer.to_charlist(16)
-      |> zeropad_hexadecimal_unicode_control_character
-      |> Enum.reverse()
-      | acc
-    ]
-  end
-
-  defp zeropad_hexadecimal_unicode_control_character([a, b, c]), do: [?0, a, b, c]
-  defp zeropad_hexadecimal_unicode_control_character([a, b]), do: [?0, ?0, a, b]
-  defp zeropad_hexadecimal_unicode_control_character([a]), do: [?0, ?0, ?0, a]
-  defp zeropad_hexadecimal_unicode_control_character(iolist) when is_list(iolist), do: iolist
+  def encode(_bitstring), do: {:error, :invalid_bitstring}
 
   @doc """
   Returns an atom that represents the JSON type for the term
@@ -173,7 +149,7 @@ defimpl ElixirJSON.Encoder, for: Any do
   def encode(x) do
     x
     |> Kernel.inspect()
-    |> ElixirJSON.Encoder.encode()
+    |> ElixirJSON.Encoder.Helpers.encode_string()
   end
 
   @doc """
