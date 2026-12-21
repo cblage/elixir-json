@@ -691,6 +691,102 @@ defmodule RFC7159ComplianceTest do
       end
     end
 
+    test "decodes 1..18 batched simple escapes and mid-batch unicode, utf8, and error transitions" do
+      # Exact escape counts 1..18 cover 1..7 pending, 8-segment flush, 9..15, 16 double flush, 17..18
+      # across 0-byte, 1-byte, and multi-byte gaps and trailing slices.
+      escapes = [
+        {"\\n\\n", "\n\n"},
+        {"\\n", "\n"},
+        {"\\\"", "\""},
+        {"\\\\", "\\"},
+        {"\\/", "/"},
+        {"\\t", "\t"},
+        {"\\r", "\r"},
+        {"\\b", "\b"},
+        {"\\f", "\f"}
+      ]
+
+      for count <- 1..18, gap <- ["", "x", "abc"], tail <- ["", "z", "end"] do
+        {raw_parts, exp_parts} =
+          1..count
+          |> Enum.map(fn i -> Enum.at(escapes, rem(i - 1, length(escapes))) end)
+          |> Enum.unzip()
+
+        raw = Enum.map_join(raw_parts, fn e -> gap <> e end) <> tail
+        expected = Enum.map_join(exp_parts, fn e -> gap <> e end) <> tail
+
+        assert ExJSON.decode!(~s("#{raw}")) == expected
+        assert ExJSON.decode!(~s(["#{raw}"])) == [expected]
+        assert ExJSON.decode!(~s({"k":"#{raw}"})) == %{"k" => expected}
+      end
+
+      # Mid-batch transitions after 1..7 pending simple escapes into 1..10 \uXXXX runs, surrogates,
+      # UTF-8, and error paths across 0/1/2-byte prefixes.
+      for pending <- 1..7 do
+        prefix_raw = String.duplicate("a\\n", pending)
+        prefix_exp = String.duplicate("a\n", pending)
+
+        for gap <- ["", " ", "hi"], u_count <- [1, 2, 3, 4, 7, 8, 9] do
+          u_raw = String.duplicate("\\u03B1", u_count)
+          u_exp = String.duplicate("α", u_count)
+
+          assert ExJSON.decode!(~s("#{prefix_raw}#{gap}#{u_raw}z")) ==
+                   prefix_exp <> gap <> u_exp <> "z"
+        end
+
+        assert ExJSON.decode!(~s("#{prefix_raw} \\uD83D\\uDE0D!")) == prefix_exp <> " 😍!"
+        assert ExJSON.decode!(~s("#{prefix_raw}héllo\\nworld")) == prefix_exp <> "héllo\nworld"
+        assert {:error, {:unexpected_token, _}} = ExJSON.decode(~s("#{prefix_raw}\\uD800"))
+        assert {:error, {:unexpected_token, _}} = ExJSON.decode(~s("#{prefix_raw}\\u123g"))
+        assert {:error, {:unexpected_token, _}} = ExJSON.decode(~s("#{prefix_raw}\\q"))
+        assert {:error, :unexpected_end_of_buffer} = ExJSON.decode(~s("#{prefix_raw}\\))
+
+        assert {:error, {:unexpected_token, _}} =
+                 ExJSON.decode(<<"\"", prefix_raw::binary, 0xFF, "\"">>)
+      end
+
+      # Verify 0, fractions, exponents, and integers in both object values and array elements.
+      doc =
+        ~s({"z":0,"zf":0.5,"ze":0e2,"zE":0E-2,"i":42,"ie":1e2,"if":1.5,"n":-0,"ni":-7,"a":[0,0.5,0e2,0E+3,42,1e2,1.5,-0,-7]})
+
+      assert ExJSON.decode!(doc) == %{
+               "z" => 0,
+               "zf" => 0.5,
+               "ze" => 0.0,
+               "zE" => 0.0,
+               "i" => 42,
+               "ie" => 100.0,
+               "if" => 1.5,
+               "n" => 0,
+               "ni" => -7,
+               "a" => [0, 0.5, 0.0, 0.0, 42, 100.0, 1.5, 0, -7]
+             }
+    end
+
+    test "manual continuation stack handles deep nesting, empty containers, and partial parses" do
+      deep_arr = String.duplicate("[", 2_000) <> "1" <> String.duplicate("]", 2_000)
+      expected_arr = Enum.reduce(1..2_000, 1, fn _, acc -> [acc] end)
+      assert ExJSON.decode!(deep_arr) == expected_arr
+
+      deep_obj = String.duplicate(~s({"a":), 1_000) <> "{}" <> String.duplicate("}", 1_000)
+      expected_obj = Enum.reduce(1..1_000, %{}, fn _, acc -> %{"a" => acc} end)
+      assert ExJSON.decode!(deep_obj) == expected_obj
+
+      mixed = ~s([{"a":[{},[]],"b":{}},{ },[ ],{"c":{"d":[{"e":"x\\/y"}]}}])
+
+      assert ExJSON.decode!(mixed) == [
+               %{"a" => [%{}, []], "b" => %{}},
+               %{},
+               [],
+               %{"c" => %{"d" => [%{"e" => "x/y"}]}}
+             ]
+
+      assert Parser.parse(~s({"a":[1,{}]},"trailing")) ==
+               {:ok, %{"a" => [1, %{}]}, ~s(,"trailing")}
+
+      assert Parser.parse(~s([{},[]][1])) == {:ok, [%{}, []], "[1]"}
+    end
+
     test "Parser.Unicode handles valid and invalid surrogate pairs" do
       assert UnicodeParser.parse("\\u0000tail") == {:ok, <<0>>, "tail"}
       assert UnicodeParser.parse("\\uFFFF") == {:ok, <<0xEF, 0xBF, 0xBF>>, ""}

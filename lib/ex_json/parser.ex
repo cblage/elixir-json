@@ -5,9 +5,8 @@ defmodule ExJSON.Parser do
 
   import Bitwise
 
-  alias ExJSON.Parser.Array, as: ArrayParser
+  alias ExJSON.Parser.Core, as: CoreParser
   alias ExJSON.Parser.Number, as: NumberParser
-  alias ExJSON.Parser.Object, as: ObjectParser
   alias ExJSON.Parser.String, as: StringParser
 
   # Borrow-free 56-bit (7-byte) SWAR constants fit inside a 60-bit BEAM fixnum.
@@ -105,7 +104,7 @@ defmodule ExJSON.Parser do
 
   @doc false
   def parse_array(<<?[, rest::binary>> = bin) do
-    run_partial(bin, fn _ -> ArrayParser.parse_arr_start(rest, bin, 1) end)
+    run_partial(bin, fn _ -> CoreParser.parse_arr_start(rest, bin, 1) end)
   end
 
   def parse_array(<<>>), do: {:error, :unexpected_end_of_buffer}
@@ -113,7 +112,7 @@ defmodule ExJSON.Parser do
 
   @doc false
   def parse_object(<<?{, rest::binary>> = bin) do
-    run_partial(bin, fn _ -> ObjectParser.parse_obj_start(rest, bin, 1) end)
+    run_partial(bin, fn _ -> CoreParser.parse_obj_start(rest, bin, 1) end)
   end
 
   def parse_object(<<>>), do: {:error, :unexpected_end_of_buffer}
@@ -161,10 +160,10 @@ defmodule ExJSON.Parser do
     do: scan_str_ret(rest, orig, pos + 1, 0)
 
   defp parse_value_strict(<<?{, rest::binary>>, orig, pos),
-    do: ObjectParser.parse_obj_start(rest, orig, pos + 1)
+    do: CoreParser.parse_obj_start(rest, orig, pos + 1)
 
   defp parse_value_strict(<<?[, rest::binary>>, orig, pos),
-    do: ArrayParser.parse_arr_start(rest, orig, pos + 1)
+    do: CoreParser.parse_arr_start(rest, orig, pos + 1)
 
   defp parse_value_strict(<<?t, ?r, ?u, ?e, rest::binary>>, _orig, pos), do: {true, rest, pos + 4}
 

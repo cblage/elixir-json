@@ -4,6 +4,7 @@ defmodule ExJSON.Parser.String do
   """
 
   import Bitwise
+  import ExJSON.Parser.SWAR
 
   alias ExJSON.Parser
 
@@ -15,6 +16,10 @@ defmodule ExJSON.Parser.String do
   @sl_shift 29
   @sl_mask 0x1FFFFFFF
   @sl_limit 0x20000000
+  @seg_limit 0x8000000
+  @seg_mask27 0x7FFFFFF
+  @seg_esc_lit {"\n\n", "\n", "\"", "\\", "/", "\t", "\r", "\b", "\f"}
+  @byte_bins List.to_tuple(for b <- 0..255, do: <<b>>)
 
   @hex_lut (for c <- ?0..?f do
               cond do
@@ -64,27 +69,27 @@ defmodule ExJSON.Parser.String do
   defdelegate parse(json), to: Parser, as: :parse_string
 
   @doc false
-  def scan_utf8(bin, orig, start, len) do
+  def scan_utf8(<<bin::binary>>, orig, start, len) do
     scan_utf8_chunk(bin, orig, start, len, start + len)
   end
 
   @doc false
-  def scan_escaped(rest, orig, start, len) do
+  def scan_escaped(<<rest::binary>>, orig, start, len) do
     scan_esc_bs(rest, orig, start, len, <<>>, false)
   end
 
   @doc false
-  def scan_escaped_acc(rest, orig, start, len, acc) do
+  def scan_escaped_acc(<<rest::binary>>, orig, start, len, acc) do
     scan_esc_bs(rest, orig, start, len, acc, false)
   end
 
   @doc false
-  def scan_escaped_scan(rest, orig, pos, acc) do
+  def scan_escaped_scan(<<rest::binary>>, orig, pos, acc) do
     scan_esc_scan(rest, orig, pos, 0, acc, false)
   end
 
   @doc false
-  def scan_escaped_utf8(bin, orig, start, len, acc) do
+  def scan_escaped_utf8(<<bin::binary>>, orig, start, len, acc) do
     scan_esc_utf8(bin, orig, start, len, acc)
   end
 
@@ -172,14 +177,16 @@ defmodule ExJSON.Parser.String do
         throw_bad_hex4(a, b, c, d, rest)
 
       (code &&& 0xF800) != 0xD800 ->
+        base = flush_segs(acc, orig)
+
         if len == 0 do
-          scan_u_more(rest, orig, start + 6, acc, code, utf8?)
+          scan_u_more(rest, orig, start + 6, base, code, utf8?)
         else
-          scan_u_prefix_more(rest, orig, start, len, acc, code, utf8?)
+          scan_u_prefix_more(rest, orig, start, len, base, code, utf8?)
         end
 
       code <= 0xDBFF ->
-        acc2 = append_prefix(acc, orig, start, len)
+        acc2 = append_prefix(flush_segs(acc, orig), orig, start, len)
         scan_esc_low_surr(rest, orig, start + len + 6, acc2, code, utf8?)
 
       true ->
@@ -187,56 +194,32 @@ defmodule ExJSON.Parser.String do
     end
   end
 
-  defp scan_esc_bs(<<?n, ?\\, ?n, rest::binary>>, orig, start, len, acc, utf8?) do
-    acc2 =
-      if len == 0 do
-        <<acc::binary, ?\n, ?\n>>
-      else
-        <<acc::binary, binary_part(orig, start, len)::binary, ?\n, ?\n>>
-      end
+  defp scan_esc_bs(<<?n, ?\\, ?n, rest::binary>>, orig, start, len, acc, utf8?),
+    do: push_esc_seg(rest, orig, start, len, 4, 0, acc, utf8?)
 
-    scan_esc_scan(rest, orig, start + len + 4, 0, acc2, utf8?)
-  end
+  defp scan_esc_bs(<<?n, rest::binary>>, orig, start, len, acc, utf8?),
+    do: push_esc_seg(rest, orig, start, len, 2, 1, acc, utf8?)
 
-  defp scan_esc_bs(<<?n, rest::binary>>, orig, start, len, acc, utf8?) do
-    acc2 = append_prefix_byte(acc, orig, start, len, ?\n)
-    scan_esc_scan(rest, orig, start + len + 2, 0, acc2, utf8?)
-  end
+  defp scan_esc_bs(<<?", rest::binary>>, orig, start, len, acc, utf8?),
+    do: push_esc_seg(rest, orig, start, len, 2, 2, acc, utf8?)
 
-  defp scan_esc_bs(<<?", rest::binary>>, orig, start, len, acc, utf8?) do
-    acc2 = append_prefix_byte(acc, orig, start, len, ?")
-    scan_esc_scan(rest, orig, start + len + 2, 0, acc2, utf8?)
-  end
+  defp scan_esc_bs(<<?\\, rest::binary>>, orig, start, len, acc, utf8?),
+    do: push_esc_seg(rest, orig, start, len, 2, 3, acc, utf8?)
 
-  defp scan_esc_bs(<<?\\, rest::binary>>, orig, start, len, acc, utf8?) do
-    acc2 = append_prefix_byte(acc, orig, start, len, ?\\)
-    scan_esc_scan(rest, orig, start + len + 2, 0, acc2, utf8?)
-  end
+  defp scan_esc_bs(<<?/, rest::binary>>, orig, start, len, acc, utf8?),
+    do: push_esc_seg(rest, orig, start, len, 2, 4, acc, utf8?)
 
-  defp scan_esc_bs(<<?/, rest::binary>>, orig, start, len, acc, utf8?) do
-    acc2 = append_prefix_byte(acc, orig, start, len, ?/)
-    scan_esc_scan(rest, orig, start + len + 2, 0, acc2, utf8?)
-  end
+  defp scan_esc_bs(<<?t, rest::binary>>, orig, start, len, acc, utf8?),
+    do: push_esc_seg(rest, orig, start, len, 2, 5, acc, utf8?)
 
-  defp scan_esc_bs(<<?b, rest::binary>>, orig, start, len, acc, utf8?) do
-    acc2 = append_prefix_byte(acc, orig, start, len, ?\b)
-    scan_esc_scan(rest, orig, start + len + 2, 0, acc2, utf8?)
-  end
+  defp scan_esc_bs(<<?r, rest::binary>>, orig, start, len, acc, utf8?),
+    do: push_esc_seg(rest, orig, start, len, 2, 6, acc, utf8?)
 
-  defp scan_esc_bs(<<?f, rest::binary>>, orig, start, len, acc, utf8?) do
-    acc2 = append_prefix_byte(acc, orig, start, len, ?\f)
-    scan_esc_scan(rest, orig, start + len + 2, 0, acc2, utf8?)
-  end
+  defp scan_esc_bs(<<?b, rest::binary>>, orig, start, len, acc, utf8?),
+    do: push_esc_seg(rest, orig, start, len, 2, 7, acc, utf8?)
 
-  defp scan_esc_bs(<<?r, rest::binary>>, orig, start, len, acc, utf8?) do
-    acc2 = append_prefix_byte(acc, orig, start, len, ?\r)
-    scan_esc_scan(rest, orig, start + len + 2, 0, acc2, utf8?)
-  end
-
-  defp scan_esc_bs(<<?t, rest::binary>>, orig, start, len, acc, utf8?) do
-    acc2 = append_prefix_byte(acc, orig, start, len, ?\t)
-    scan_esc_scan(rest, orig, start + len + 2, 0, acc2, utf8?)
-  end
+  defp scan_esc_bs(<<?f, rest::binary>>, orig, start, len, acc, utf8?),
+    do: push_esc_seg(rest, orig, start, len, 2, 8, acc, utf8?)
 
   defp scan_esc_bs(<<?u, rest::binary>>, _orig, _start, _len, _acc, _utf8?),
     do: throw_truncated_hex(rest)
@@ -266,7 +249,7 @@ defmodule ExJSON.Parser.String do
         orig,
         start + len + 6,
         0,
-        <<acc::binary, binary_part(orig, start, len)::binary, c1::utf8>>,
+        <<acc::binary, tail_p(orig, start, len)::binary, c1::utf8>>,
         utf8?
       )
     end
@@ -278,12 +261,50 @@ defmodule ExJSON.Parser.String do
       orig,
       start + len + 6,
       0,
-      <<acc::binary, binary_part(orig, start, len)::binary, c1::utf8>>,
+      <<acc::binary, tail_p(orig, start, len)::binary, c1::utf8>>,
       utf8?
     )
   end
 
   defp scan_u_prefix_tail(
+         <<?\\, ?u, a3, b3, c3, d3, ?\\, ?u, a4, b4, c4, d4, ?\\, ?u, a5, b5, c5, d5, ?\\, ?u, a6,
+           b6, c6, d6, ?\\, ?u, a7, b7, c7, d7, ?\\, ?u, a8, b8, c8, d8, rest8::binary>> = r2,
+         orig,
+         start,
+         len,
+         acc,
+         pair,
+         utf8?
+       ) do
+    v3 = bmp_hex4(a3, b3, c3, d3)
+    v4 = bmp_hex4(a4, b4, c4, d4)
+    v5 = bmp_hex4(a5, b5, c5, d5)
+    v6 = bmp_hex4(a6, b6, c6, d6)
+    v7 = bmp_hex4(a7, b7, c7, d7)
+    v8 = bmp_hex4(a8, b8, c8, d8)
+
+    if (v3 ||| v4 ||| v5 ||| v6 ||| v7 ||| v8) >= 0 do
+      c1 = pair >>> 16
+      c2 = pair &&& 0xFFFF
+
+      scan_esc_scan(
+        rest8,
+        orig,
+        start + len + 48,
+        0,
+        <<acc::binary, tail_p(orig, start, len)::binary, c1::utf8, c2::utf8, v3::utf8, v4::utf8,
+          v5::utf8, v6::utf8, v7::utf8, v8::utf8>>,
+        utf8?
+      )
+    else
+      scan_u_prefix_tail4(r2, orig, start, len, acc, pair, utf8?)
+    end
+  end
+
+  defp scan_u_prefix_tail(bin, orig, start, len, acc, pair, utf8?),
+    do: scan_u_prefix_tail4(bin, orig, start, len, acc, pair, utf8?)
+
+  defp scan_u_prefix_tail4(
          <<?\\, ?u, a3, b3, c3, d3, ?\\, ?u, a4, b4, c4, d4, rest4::binary>> = r2,
          orig,
          start,
@@ -303,8 +324,7 @@ defmodule ExJSON.Parser.String do
         orig,
         start + len + 24,
         0,
-        <<acc::binary, binary_part(orig, start, len)::binary, c1::utf8, c2::utf8, v3::utf8,
-          v4::utf8>>,
+        <<acc::binary, tail_p(orig, start, len)::binary, c1::utf8, c2::utf8, v3::utf8, v4::utf8>>,
         utf8?
       )
     else
@@ -313,13 +333,13 @@ defmodule ExJSON.Parser.String do
         orig,
         start + len + 12,
         0,
-        <<acc::binary, binary_part(orig, start, len)::binary, c1::utf8, c2::utf8>>,
+        <<acc::binary, tail_p(orig, start, len)::binary, c1::utf8, c2::utf8>>,
         utf8?
       )
     end
   end
 
-  defp scan_u_prefix_tail(
+  defp scan_u_prefix_tail4(
          <<?\\, ?u, a3, b3, c3, d3, rest3::binary>> = r2,
          orig,
          start,
@@ -338,7 +358,7 @@ defmodule ExJSON.Parser.String do
         orig,
         start + len + 18,
         0,
-        <<acc::binary, binary_part(orig, start, len)::binary, c1::utf8, c2::utf8, v3::utf8>>,
+        <<acc::binary, tail_p(orig, start, len)::binary, c1::utf8, c2::utf8, v3::utf8>>,
         utf8?
       )
     else
@@ -347,13 +367,13 @@ defmodule ExJSON.Parser.String do
         orig,
         start + len + 12,
         0,
-        <<acc::binary, binary_part(orig, start, len)::binary, c1::utf8, c2::utf8>>,
+        <<acc::binary, tail_p(orig, start, len)::binary, c1::utf8, c2::utf8>>,
         utf8?
       )
     end
   end
 
-  defp scan_u_prefix_tail(rest, orig, start, len, acc, pair, utf8?) do
+  defp scan_u_prefix_tail4(rest, orig, start, len, acc, pair, utf8?) do
     c1 = pair >>> 16
     c2 = pair &&& 0xFFFF
 
@@ -362,22 +382,112 @@ defmodule ExJSON.Parser.String do
       orig,
       start + len + 12,
       0,
-      <<acc::binary, binary_part(orig, start, len)::binary, c1::utf8, c2::utf8>>,
+      <<acc::binary, tail_p(orig, start, len)::binary, c1::utf8, c2::utf8>>,
       utf8?
     )
   end
 
+  # Batch up to 8 simple escapes (< 128 MiB) as 58-bit packed fixnums over the base binary so
+  # hot SWAR loops keep their 4-arg arity while cutting ProcBin append headers 8x.
   @compile {:inline,
-            append_prefix: 4, append_prefix_byte: 5, swar_utf8_safe7: 1, swar_ascii_mask7: 1}
+            push_esc_seg: 8,
+            flush_segs: 2,
+            seg_e: 1,
+            append_prefix: 4,
+            swar_utf8_safe7: 1,
+            swar_ascii_mask7: 1}
+  defp push_esc_seg(rest, orig, start, len, adv, idx, acc, utf8?) do
+    acc2 =
+      if byte_size(orig) < @seg_limit do
+        add_seg(acc, orig, start <<< 31 ||| len <<< 4 ||| idx)
+      else
+        append_seg_now(acc, orig, start, len, elem(@seg_esc_lit, idx))
+      end
+
+    scan_esc_scan(rest, orig, start + len + adv, 0, acc2, utf8?)
+  end
+
+  defp add_seg([f7, f6, f5, f4, f3, f2, f1 | base], orig, f8) when is_binary(base) do
+    <<base::binary, seg_p(orig, f1)::binary, seg_e(f1)::binary, seg_p(orig, f2)::binary,
+      seg_e(f2)::binary, seg_p(orig, f3)::binary, seg_e(f3)::binary, seg_p(orig, f4)::binary,
+      seg_e(f4)::binary, seg_p(orig, f5)::binary, seg_e(f5)::binary, seg_p(orig, f6)::binary,
+      seg_e(f6)::binary, seg_p(orig, f7)::binary, seg_e(f7)::binary, seg_p(orig, f8)::binary,
+      seg_e(f8)::binary>>
+  end
+
+  defp add_seg(acc, _orig, f), do: [f | acc]
+
+  defp flush_segs(base, _orig) when is_binary(base), do: base
+  defp flush_segs(acc, orig), do: flush_segs_tail(acc, orig, 0, 0)
+
+  defp flush_segs_tail(base, _orig, _s, 0) when is_binary(base), do: base
+
+  defp flush_segs_tail(base, orig, s, l) when is_binary(base),
+    do: <<base::binary, tail_p(orig, s, l)::binary>>
+
+  defp flush_segs_tail([f1 | base], orig, s, l) when is_binary(base) do
+    <<base::binary, seg_p(orig, f1)::binary, seg_e(f1)::binary, tail_p(orig, s, l)::binary>>
+  end
+
+  defp flush_segs_tail([f2, f1 | base], orig, s, l) when is_binary(base) do
+    <<base::binary, seg_p(orig, f1)::binary, seg_e(f1)::binary, seg_p(orig, f2)::binary,
+      seg_e(f2)::binary, tail_p(orig, s, l)::binary>>
+  end
+
+  defp flush_segs_tail([f3, f2, f1 | base], orig, s, l) when is_binary(base) do
+    <<base::binary, seg_p(orig, f1)::binary, seg_e(f1)::binary, seg_p(orig, f2)::binary,
+      seg_e(f2)::binary, seg_p(orig, f3)::binary, seg_e(f3)::binary, tail_p(orig, s, l)::binary>>
+  end
+
+  defp flush_segs_tail([f4, f3, f2, f1 | base], orig, s, l) when is_binary(base) do
+    <<base::binary, seg_p(orig, f1)::binary, seg_e(f1)::binary, seg_p(orig, f2)::binary,
+      seg_e(f2)::binary, seg_p(orig, f3)::binary, seg_e(f3)::binary, seg_p(orig, f4)::binary,
+      seg_e(f4)::binary, tail_p(orig, s, l)::binary>>
+  end
+
+  defp flush_segs_tail([f5, f4, f3, f2, f1 | base], orig, s, l) when is_binary(base) do
+    <<base::binary, seg_p(orig, f1)::binary, seg_e(f1)::binary, seg_p(orig, f2)::binary,
+      seg_e(f2)::binary, seg_p(orig, f3)::binary, seg_e(f3)::binary, seg_p(orig, f4)::binary,
+      seg_e(f4)::binary, seg_p(orig, f5)::binary, seg_e(f5)::binary, tail_p(orig, s, l)::binary>>
+  end
+
+  defp flush_segs_tail([f6, f5, f4, f3, f2, f1 | base], orig, s, l) when is_binary(base) do
+    <<base::binary, seg_p(orig, f1)::binary, seg_e(f1)::binary, seg_p(orig, f2)::binary,
+      seg_e(f2)::binary, seg_p(orig, f3)::binary, seg_e(f3)::binary, seg_p(orig, f4)::binary,
+      seg_e(f4)::binary, seg_p(orig, f5)::binary, seg_e(f5)::binary, seg_p(orig, f6)::binary,
+      seg_e(f6)::binary, tail_p(orig, s, l)::binary>>
+  end
+
+  defp flush_segs_tail([f7, f6, f5, f4, f3, f2, f1 | base], orig, s, l) do
+    <<base::binary, seg_p(orig, f1)::binary, seg_e(f1)::binary, seg_p(orig, f2)::binary,
+      seg_e(f2)::binary, seg_p(orig, f3)::binary, seg_e(f3)::binary, seg_p(orig, f4)::binary,
+      seg_e(f4)::binary, seg_p(orig, f5)::binary, seg_e(f5)::binary, seg_p(orig, f6)::binary,
+      seg_e(f6)::binary, seg_p(orig, f7)::binary, seg_e(f7)::binary, tail_p(orig, s, l)::binary>>
+  end
+
+  defp seg_p(orig, f) do
+    case f >>> 4 &&& @seg_mask27 do
+      0 -> <<>>
+      1 -> elem(@byte_bins, :binary.at(orig, f >>> 31))
+      len -> binary_part(orig, f >>> 31, len)
+    end
+  end
+
+  defp tail_p(_orig, _s, 0), do: <<>>
+  defp tail_p(orig, s, 1), do: elem(@byte_bins, :binary.at(orig, s))
+  defp tail_p(orig, s, l), do: binary_part(orig, s, l)
+
+  defp seg_e(f), do: elem(@seg_esc_lit, f &&& 0xF)
+
+  defp append_seg_now(acc, _orig, _start, 0, esc), do: <<acc::binary, esc::binary>>
+
+  defp append_seg_now(acc, orig, start, len, esc),
+    do: <<acc::binary, binary_part(orig, start, len)::binary, esc::binary>>
+
   defp append_prefix(acc, _orig, _start, 0), do: acc
 
   defp append_prefix(acc, orig, start, len),
-    do: <<acc::binary, binary_part(orig, start, len)::binary>>
-
-  defp append_prefix_byte(acc, _orig, _start, 0, byte), do: <<acc::binary, byte>>
-
-  defp append_prefix_byte(acc, orig, start, len, byte),
-    do: <<acc::binary, binary_part(orig, start, len)::binary, byte>>
+    do: <<acc::binary, tail_p(orig, start, len)::binary>>
 
   defp swar_utf8_safe7(w) do
     w_low = w &&& @low7
@@ -426,10 +536,10 @@ defmodule ExJSON.Parser.String do
         throw_bad_hex4(a, b, c, d, rest)
 
       (code &&& 0xF800) != 0xD800 ->
-        scan_u_more(rest, orig, pos + 6, acc, code, utf8?)
+        scan_u_more(rest, orig, pos + 6, flush_segs(acc, orig), code, utf8?)
 
       code <= 0xDBFF ->
-        scan_esc_low_surr(rest, orig, pos + 6, acc, code, utf8?)
+        scan_esc_low_surr(rest, orig, pos + 6, flush_segs(acc, orig), code, utf8?)
 
       true ->
         throw({:unexpected_token, <<a, b, c, d, rest::binary>>})
@@ -440,7 +550,7 @@ defmodule ExJSON.Parser.String do
     do: scan_esc_bs(rest, orig, pos, 0, acc, utf8?)
 
   defp scan_esc_scan(<<?", rest::binary>>, orig, pos, 0, acc, utf8?),
-    do: finish_esc(acc, rest, orig, pos + 1, utf8?)
+    do: finish_esc(flush_segs(acc, orig), rest, orig, pos + 1, utf8?)
 
   defp scan_esc_scan(bin, orig, start, len, acc, false),
     do: scan_esc_ascii(bin, orig, start, len, acc)
@@ -550,134 +660,6 @@ defmodule ExJSON.Parser.String do
   defp scan_u_tail4(rest, orig, pos, acc, c1, c2, utf8?),
     do: scan_esc_scan(rest, orig, pos, 0, <<acc::binary, c1::utf8, c2::utf8>>, utf8?)
 
-  # Total `case` arms avoid implicit badmatch clauses so BEAM keeps the match context live.
-  defmacrop skip_hit(bin, bits, fun, orig, start, len, extra) do
-    after_hit = Macro.unique_var(:after_hit, __MODULE__)
-    call = {fun, [], [after_hit, orig, start, len | extra]}
-
-    quote do
-      case unquote(bin) do
-        <<_::unquote(bits), unquote(after_hit)::binary>> -> unquote(call)
-        _ -> throw(:unexpected_end_of_buffer)
-      end
-    end
-  end
-
-  defmacrop dispatch_hit(bin, ok, fun, orig, start, len, extra) do
-    quote do
-      if unquote(ok) < 0x80808080000000 do
-        dispatch_hit_lo(
-          unquote(bin),
-          unquote(ok),
-          unquote(fun),
-          unquote(orig),
-          unquote(start),
-          unquote(len),
-          unquote(extra)
-        )
-      else
-        dispatch_hit_hi(
-          unquote(bin),
-          unquote(ok),
-          unquote(fun),
-          unquote(orig),
-          unquote(start),
-          unquote(len),
-          unquote(extra)
-        )
-      end
-    end
-  end
-
-  defmacrop dispatch_hit_lo(bin, ok, fun, orig, start, len, extra) do
-    quote do
-      cond do
-        unquote(ok) < 0x80000000000000 ->
-          skip_hit(
-            unquote(bin),
-            8,
-            unquote(fun),
-            unquote(orig),
-            unquote(start),
-            unquote(len),
-            unquote(extra)
-          )
-
-        unquote(ok) < 0x80800000000000 ->
-          skip_hit(
-            unquote(bin),
-            16,
-            unquote(fun),
-            unquote(orig),
-            unquote(start),
-            unquote(len) + 1,
-            unquote(extra)
-          )
-
-        unquote(ok) < 0x80808000000000 ->
-          skip_hit(
-            unquote(bin),
-            24,
-            unquote(fun),
-            unquote(orig),
-            unquote(start),
-            unquote(len) + 2,
-            unquote(extra)
-          )
-
-        true ->
-          skip_hit(
-            unquote(bin),
-            32,
-            unquote(fun),
-            unquote(orig),
-            unquote(start),
-            unquote(len) + 3,
-            unquote(extra)
-          )
-      end
-    end
-  end
-
-  defmacrop dispatch_hit_hi(bin, ok, fun, orig, start, len, extra) do
-    quote do
-      cond do
-        unquote(ok) < 0x80808080800000 ->
-          skip_hit(
-            unquote(bin),
-            40,
-            unquote(fun),
-            unquote(orig),
-            unquote(start),
-            unquote(len) + 4,
-            unquote(extra)
-          )
-
-        unquote(ok) < 0x80808080808000 ->
-          skip_hit(
-            unquote(bin),
-            48,
-            unquote(fun),
-            unquote(orig),
-            unquote(start),
-            unquote(len) + 5,
-            unquote(extra)
-          )
-
-        true ->
-          skip_hit(
-            unquote(bin),
-            56,
-            unquote(fun),
-            unquote(orig),
-            unquote(start),
-            unquote(len) + 6,
-            unquote(extra)
-          )
-      end
-    end
-  end
-
   defp scan_esc_ascii(<<w::56, rest::binary>> = bin, orig, start, len, acc) do
     if (w &&& @high7) == 0 do
       ok_c = w + @add60_7 &&& @high7
@@ -715,7 +697,7 @@ defmodule ExJSON.Parser.String do
   end
 
   defp finish_esc_ascii_q(after_q, orig, start, len, acc) do
-    {<<acc::binary, binary_part(orig, start, len)::binary>>, after_q, start + len + 1}
+    {flush_segs_tail(acc, orig, start, len), after_q, start + len + 1}
   end
 
   defp scan_esc_ascii14(<<w1::56, w2::56, rest::binary>> = bin, orig, sl, acc) do
@@ -787,7 +769,7 @@ defmodule ExJSON.Parser.String do
        do: scan_esc_ascii_tail(rest, orig, start, len + 1, acc)
 
   defp scan_esc_ascii_tail(<<?", rest::binary>>, orig, start, len, acc),
-    do: {<<acc::binary, binary_part(orig, start, len)::binary>>, rest, start + len + 1}
+    do: {flush_segs_tail(acc, orig, start, len), rest, start + len + 1}
 
   defp scan_esc_ascii_tail(<<?\\, rest::binary>>, orig, start, len, acc),
     do: scan_esc_bs(rest, orig, start, len, acc, false)
@@ -843,13 +825,7 @@ defmodule ExJSON.Parser.String do
        do: scan_esc_utf8_tail(rest, orig, start, len + 1, acc)
 
   defp scan_esc_utf8_tail(<<?", rest::binary>>, orig, start, len, acc) do
-    finish_esc(
-      <<acc::binary, binary_part(orig, start, len)::binary>>,
-      rest,
-      orig,
-      start + len + 1,
-      true
-    )
+    finish_esc(flush_segs_tail(acc, orig, start, len), rest, orig, start + len + 1, true)
   end
 
   defp scan_esc_utf8_tail(<<?\\, rest::binary>>, orig, start, len, acc),
