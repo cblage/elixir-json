@@ -38,6 +38,31 @@ defmodule ElixirJSON do
   defdelegate encode!(term), to: Helpers
 
   @doc """
+  Returns a JSON iodata representation of the Elixir term
+
+  ## Examples
+
+      iex> {:ok, iodata} = ElixirJSON.encode_to_iodata([result: "this will be a JSON result"])
+      iex> IO.iodata_to_binary(iodata)
+      "{\\\"result\\\":\\\"this will be a JSON result\\\"}"
+
+  """
+  @spec encode_to_iodata(term) :: {:ok, iodata} | {:error, term}
+  defdelegate encode_to_iodata(term), to: Helpers
+
+  @doc """
+  Returns a JSON iodata representation of the Elixir term, raises errors when something bad happens
+
+  ## Examples
+
+      iex> ElixirJSON.encode_to_iodata!([result: "this will be a JSON result"]) |> IO.iodata_to_binary()
+      "{\\\"result\\\":\\\"this will be a JSON result\\\"}"
+
+  """
+  @spec encode_to_iodata!(term) :: iodata
+  defdelegate encode_to_iodata!(term), to: Helpers
+
+  @doc """
   Converts a valid JSON string into an Elixir term
 
   ## Examples

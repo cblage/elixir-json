@@ -207,4 +207,75 @@ defmodule JSONEncodeTest do
     assert ElixirJSON.encode(%{"ok" => <<0xFF>>}) == {:error, :invalid_utf8}
     assert ElixirJSON.encode(["ok", <<0xFF>>]) == {:error, :invalid_utf8}
   end
+
+  test "encode_to_iodata/1 and encode_to_iodata!/1 match encode/1 and validate UTF-8" do
+    pid = self()
+
+    terms = [
+      nil,
+      true,
+      false,
+      :atom,
+      42,
+      -3.14,
+      "",
+      "a",
+      "abcdefg",
+      "abcdefgh",
+      "a\né\"b\\c",
+      "é\"b",
+      "Rafaëlla 🇺🇸 ✭",
+      [1, 2, "", "x\ny", 3.5],
+      {1, :two, "three"},
+      [a: 1, b: "ok"],
+      %{"k" => "v", "u" => "é\n\"", "nested" => [%User{}]},
+      pid
+    ]
+
+    for term <- terms do
+      {:ok, iodata} = ElixirJSON.encode_to_iodata(term)
+      assert IO.iodata_to_binary(iodata) == ElixirJSON.encode!(term)
+      assert IO.iodata_to_binary(ElixirJSON.encode_to_iodata!(term)) == ElixirJSON.encode!(term)
+    end
+
+    for invalid <- [
+          <<0xFF>>,
+          <<0xC3>>,
+          "a\n" <> <<0xFF>> <> "\"b",
+          "é" <> <<0xFF>>,
+          ["ok", <<0xFF>>],
+          %{<<0xFF>> => 1},
+          %{"ok" => <<0xFF>>},
+          [a: <<0xFF>>],
+          {<<0xFF>>},
+          %User{name: <<0xFF>>}
+        ] do
+      assert ElixirJSON.encode_to_iodata(invalid) == {:error, :invalid_utf8}
+      assert ElixirJSON.encode(invalid) == {:error, :invalid_utf8}
+
+      assert_raise ElixirJSON.Encoder.Error, ~r/invalid_utf8/, fn ->
+        ElixirJSON.encode_to_iodata!(invalid)
+      end
+    end
+
+    for bad_bits <- [<<1::1>>, [<<1::1>>], %User{name: <<1::1>>}] do
+      assert ElixirJSON.encode_to_iodata(bad_bits) == {:error, :invalid_bitstring}
+
+      assert_raise ElixirJSON.Encoder.Error, ~r/invalid_bitstring/, fn ->
+        ElixirJSON.encode_to_iodata!(bad_bits)
+      end
+    end
+  end
+
+  test "short-string SWAR scan handles every ASCII byte at every position for lengths 1..8" do
+    for len <- 1..8, byte <- [0x00, 0x08, 0x0A, 0x1F, 0x20, ?!, ?", ?#, ?[, ?\\, ?], 0x7F] do
+      for pos <- 0..(len - 1) do
+        s = String.duplicate("a", pos) <> <<byte>> <> String.duplicate("a", len - pos - 1)
+        encoded = ElixirJSON.encode!(s)
+        iodata = ElixirJSON.encode_to_iodata!(s)
+        assert IO.iodata_to_binary(iodata) == encoded
+        assert ElixirJSON.decode!(encoded) == s
+      end
+    end
+  end
 end

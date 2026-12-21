@@ -62,18 +62,34 @@ parse_int = fn env, default ->
   end
 end
 
+iodata_mode? = System.get_env("BENCH_IODATA") in ["1", "true"]
+
 encode_jobs =
-  %{
-    "ElixirJSON" => &ElixirJSON.encode!/1,
-    "Jason" => &Jason.encode!/1
-  }
-  |> then(fn jobs ->
-    if Code.ensure_loaded?(JSON) and function_exported?(JSON, :encode!, 1) do
-      Map.put(jobs, "Stdlib JSON", &JSON.encode!/1)
-    else
-      jobs
-    end
-  end)
+  if iodata_mode? do
+    %{
+      "ElixirJSON" => &ElixirJSON.encode_to_iodata!/1,
+      "Jason" => &Jason.encode_to_iodata!/1
+    }
+    |> then(fn jobs ->
+      if Code.ensure_loaded?(JSON) and function_exported?(JSON, :encode_to_iodata!, 1) do
+        Map.put(jobs, "Stdlib JSON", &JSON.encode_to_iodata!/1)
+      else
+        jobs
+      end
+    end)
+  else
+    %{
+      "ElixirJSON" => &ElixirJSON.encode!/1,
+      "Jason" => &Jason.encode!/1
+    }
+    |> then(fn jobs ->
+      if Code.ensure_loaded?(JSON) and function_exported?(JSON, :encode!, 1) do
+        Map.put(jobs, "Stdlib JSON", &JSON.encode!/1)
+      else
+        jobs
+      end
+    end)
+  end
 
 Benchee.run(
   encode_jobs,
