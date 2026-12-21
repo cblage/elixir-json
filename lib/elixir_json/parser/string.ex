@@ -73,6 +73,21 @@ defmodule ElixirJSON.Parser.String do
     scan_esc_bs(rest, orig, start, len, <<>>, false)
   end
 
+  @doc false
+  def scan_escaped_acc(rest, orig, start, len, acc) do
+    scan_esc_bs(rest, orig, start, len, acc, false)
+  end
+
+  @doc false
+  def scan_escaped_scan(rest, orig, pos, acc) do
+    scan_esc_scan(rest, orig, pos, 0, acc, false)
+  end
+
+  @doc false
+  def scan_escaped_utf8(bin, orig, start, len, acc) do
+    scan_esc_utf8(bin, orig, start, len, acc)
+  end
+
   # Unrolled 14/28-byte SWAR loops pack {start, len} into one fixnum (29 bits each, < 512 MiB)
   # so the 4-argument inner loops keep their match context and SWAR words in JIT X registers.
   defp scan_utf8_chunk(<<w::56, rest::binary>> = bin, orig, start, len, utf8_from) do
@@ -183,93 +198,45 @@ defmodule ElixirJSON.Parser.String do
     scan_esc_scan(rest, orig, start + len + 4, 0, acc2, utf8?)
   end
 
-  defp scan_esc_bs(<<?n, rest::binary>>, orig, start, len, acc, utf8?),
-    do:
-      scan_esc_scan(
-        rest,
-        orig,
-        start + len + 2,
-        0,
-        append_prefix_byte(acc, orig, start, len, ?\n),
-        utf8?
-      )
+  defp scan_esc_bs(<<?n, rest::binary>>, orig, start, len, acc, utf8?) do
+    acc2 = append_prefix_byte(acc, orig, start, len, ?\n)
+    scan_esc_scan(rest, orig, start + len + 2, 0, acc2, utf8?)
+  end
 
-  defp scan_esc_bs(<<?", rest::binary>>, orig, start, len, acc, utf8?),
-    do:
-      scan_esc_scan(
-        rest,
-        orig,
-        start + len + 2,
-        0,
-        append_prefix_byte(acc, orig, start, len, ?"),
-        utf8?
-      )
+  defp scan_esc_bs(<<?", rest::binary>>, orig, start, len, acc, utf8?) do
+    acc2 = append_prefix_byte(acc, orig, start, len, ?")
+    scan_esc_scan(rest, orig, start + len + 2, 0, acc2, utf8?)
+  end
 
-  defp scan_esc_bs(<<?\\, rest::binary>>, orig, start, len, acc, utf8?),
-    do:
-      scan_esc_scan(
-        rest,
-        orig,
-        start + len + 2,
-        0,
-        append_prefix_byte(acc, orig, start, len, ?\\),
-        utf8?
-      )
+  defp scan_esc_bs(<<?\\, rest::binary>>, orig, start, len, acc, utf8?) do
+    acc2 = append_prefix_byte(acc, orig, start, len, ?\\)
+    scan_esc_scan(rest, orig, start + len + 2, 0, acc2, utf8?)
+  end
 
-  defp scan_esc_bs(<<?/, rest::binary>>, orig, start, len, acc, utf8?),
-    do:
-      scan_esc_scan(
-        rest,
-        orig,
-        start + len + 2,
-        0,
-        append_prefix_byte(acc, orig, start, len, ?/),
-        utf8?
-      )
+  defp scan_esc_bs(<<?/, rest::binary>>, orig, start, len, acc, utf8?) do
+    acc2 = append_prefix_byte(acc, orig, start, len, ?/)
+    scan_esc_scan(rest, orig, start + len + 2, 0, acc2, utf8?)
+  end
 
-  defp scan_esc_bs(<<?b, rest::binary>>, orig, start, len, acc, utf8?),
-    do:
-      scan_esc_scan(
-        rest,
-        orig,
-        start + len + 2,
-        0,
-        append_prefix_byte(acc, orig, start, len, ?\b),
-        utf8?
-      )
+  defp scan_esc_bs(<<?b, rest::binary>>, orig, start, len, acc, utf8?) do
+    acc2 = append_prefix_byte(acc, orig, start, len, ?\b)
+    scan_esc_scan(rest, orig, start + len + 2, 0, acc2, utf8?)
+  end
 
-  defp scan_esc_bs(<<?f, rest::binary>>, orig, start, len, acc, utf8?),
-    do:
-      scan_esc_scan(
-        rest,
-        orig,
-        start + len + 2,
-        0,
-        append_prefix_byte(acc, orig, start, len, ?\f),
-        utf8?
-      )
+  defp scan_esc_bs(<<?f, rest::binary>>, orig, start, len, acc, utf8?) do
+    acc2 = append_prefix_byte(acc, orig, start, len, ?\f)
+    scan_esc_scan(rest, orig, start + len + 2, 0, acc2, utf8?)
+  end
 
-  defp scan_esc_bs(<<?r, rest::binary>>, orig, start, len, acc, utf8?),
-    do:
-      scan_esc_scan(
-        rest,
-        orig,
-        start + len + 2,
-        0,
-        append_prefix_byte(acc, orig, start, len, ?\r),
-        utf8?
-      )
+  defp scan_esc_bs(<<?r, rest::binary>>, orig, start, len, acc, utf8?) do
+    acc2 = append_prefix_byte(acc, orig, start, len, ?\r)
+    scan_esc_scan(rest, orig, start + len + 2, 0, acc2, utf8?)
+  end
 
-  defp scan_esc_bs(<<?t, rest::binary>>, orig, start, len, acc, utf8?),
-    do:
-      scan_esc_scan(
-        rest,
-        orig,
-        start + len + 2,
-        0,
-        append_prefix_byte(acc, orig, start, len, ?\t),
-        utf8?
-      )
+  defp scan_esc_bs(<<?t, rest::binary>>, orig, start, len, acc, utf8?) do
+    acc2 = append_prefix_byte(acc, orig, start, len, ?\t)
+    scan_esc_scan(rest, orig, start + len + 2, 0, acc2, utf8?)
+  end
 
   defp scan_esc_bs(<<?u, rest::binary>>, _orig, _start, _len, _acc, _utf8?),
     do: throw_truncated_hex(rest)
@@ -583,16 +550,152 @@ defmodule ElixirJSON.Parser.String do
   defp scan_u_tail4(rest, orig, pos, acc, c1, c2, utf8?),
     do: scan_esc_scan(rest, orig, pos, 0, <<acc::binary, c1::utf8, c2::utf8>>, utf8?)
 
+  # Total `case` arms avoid implicit badmatch clauses so BEAM keeps the match context live.
+  defmacrop skip_hit(bin, bits, fun, orig, start, len, extra) do
+    after_hit = Macro.unique_var(:after_hit, __MODULE__)
+    call = {fun, [], [after_hit, orig, start, len | extra]}
+
+    quote do
+      case unquote(bin) do
+        <<_::unquote(bits), unquote(after_hit)::binary>> -> unquote(call)
+        _ -> throw(:unexpected_end_of_buffer)
+      end
+    end
+  end
+
+  defmacrop dispatch_hit(bin, ok, fun, orig, start, len, extra) do
+    quote do
+      if unquote(ok) < 0x80808080000000 do
+        dispatch_hit_lo(
+          unquote(bin),
+          unquote(ok),
+          unquote(fun),
+          unquote(orig),
+          unquote(start),
+          unquote(len),
+          unquote(extra)
+        )
+      else
+        dispatch_hit_hi(
+          unquote(bin),
+          unquote(ok),
+          unquote(fun),
+          unquote(orig),
+          unquote(start),
+          unquote(len),
+          unquote(extra)
+        )
+      end
+    end
+  end
+
+  defmacrop dispatch_hit_lo(bin, ok, fun, orig, start, len, extra) do
+    quote do
+      cond do
+        unquote(ok) < 0x80000000000000 ->
+          skip_hit(
+            unquote(bin),
+            8,
+            unquote(fun),
+            unquote(orig),
+            unquote(start),
+            unquote(len),
+            unquote(extra)
+          )
+
+        unquote(ok) < 0x80800000000000 ->
+          skip_hit(
+            unquote(bin),
+            16,
+            unquote(fun),
+            unquote(orig),
+            unquote(start),
+            unquote(len) + 1,
+            unquote(extra)
+          )
+
+        unquote(ok) < 0x80808000000000 ->
+          skip_hit(
+            unquote(bin),
+            24,
+            unquote(fun),
+            unquote(orig),
+            unquote(start),
+            unquote(len) + 2,
+            unquote(extra)
+          )
+
+        true ->
+          skip_hit(
+            unquote(bin),
+            32,
+            unquote(fun),
+            unquote(orig),
+            unquote(start),
+            unquote(len) + 3,
+            unquote(extra)
+          )
+      end
+    end
+  end
+
+  defmacrop dispatch_hit_hi(bin, ok, fun, orig, start, len, extra) do
+    quote do
+      cond do
+        unquote(ok) < 0x80808080800000 ->
+          skip_hit(
+            unquote(bin),
+            40,
+            unquote(fun),
+            unquote(orig),
+            unquote(start),
+            unquote(len) + 4,
+            unquote(extra)
+          )
+
+        unquote(ok) < 0x80808080808000 ->
+          skip_hit(
+            unquote(bin),
+            48,
+            unquote(fun),
+            unquote(orig),
+            unquote(start),
+            unquote(len) + 5,
+            unquote(extra)
+          )
+
+        true ->
+          skip_hit(
+            unquote(bin),
+            56,
+            unquote(fun),
+            unquote(orig),
+            unquote(start),
+            unquote(len) + 6,
+            unquote(extra)
+          )
+      end
+    end
+  end
+
   defp scan_esc_ascii(<<w::56, rest::binary>> = bin, orig, start, len, acc) do
     if (w &&& @high7) == 0 do
-      if (swar_ascii_mask7(w) &&& @high7) == @high7 do
-        if byte_size(orig) < @sl_limit do
-          scan_esc_ascii14(rest, orig, start <<< @sl_shift ||| len + 7, acc)
-        else
-          scan_esc_ascii7(rest, orig, start, len + 7, acc)
-        end
-      else
-        scan_esc_ascii_tail(bin, orig, start, len, acc)
+      ok_c = w + @add60_7 &&& @high7
+      ok_q = bxor(w, @quot7) + @low7 &&& @high7
+      ok_b = bxor(w, @bslh7) + @low7 &&& @high7
+
+      cond do
+        (ok_c &&& ok_q &&& ok_b) == @high7 ->
+          scan_esc_ascii_ramp(rest, orig, start, len + 7, acc)
+
+        ok_b < ok_q and ok_b < ok_c ->
+          dispatch_hit(bin, ok_b, :scan_esc_bs, orig, start, len, [acc, false])
+
+        ok_q < ok_b and ok_q < ok_c ->
+          dispatch_hit(bin, ok_q, :finish_esc_ascii_q, orig, start, len, [acc])
+
+        true ->
+          scan_esc_ascii_tail(bin, orig, start, len, acc)
       end
     else
       scan_esc_utf8(bin, orig, start, len, acc)
@@ -601,6 +704,19 @@ defmodule ElixirJSON.Parser.String do
 
   defp scan_esc_ascii(bin, orig, start, len, acc),
     do: scan_esc_ascii_tail(bin, orig, start, len, acc)
+
+  @compile {:inline, scan_esc_ascii_ramp: 5, finish_esc_ascii_q: 5}
+  defp scan_esc_ascii_ramp(rest, orig, start, len, acc) do
+    if byte_size(orig) < @sl_limit do
+      scan_esc_ascii14(rest, orig, start <<< @sl_shift ||| len, acc)
+    else
+      scan_esc_ascii7(rest, orig, start, len, acc)
+    end
+  end
+
+  defp finish_esc_ascii_q(after_q, orig, start, len, acc) do
+    {<<acc::binary, binary_part(orig, start, len)::binary>>, after_q, start + len + 1}
+  end
 
   defp scan_esc_ascii14(<<w1::56, w2::56, rest::binary>> = bin, orig, sl, acc) do
     if ((w1 ||| w2) &&& @high7) == 0 and
@@ -641,10 +757,22 @@ defmodule ElixirJSON.Parser.String do
 
   defp scan_esc_ascii7(<<w::56, rest::binary>> = bin, orig, start, len, acc) do
     if (w &&& @high7) == 0 do
-      if (swar_ascii_mask7(w) &&& @high7) == @high7 do
-        scan_esc_ascii7(rest, orig, start, len + 7, acc)
-      else
-        scan_esc_ascii_tail(bin, orig, start, len, acc)
+      ok_c = w + @add60_7 &&& @high7
+      ok_q = bxor(w, @quot7) + @low7 &&& @high7
+      ok_b = bxor(w, @bslh7) + @low7 &&& @high7
+
+      cond do
+        (ok_c &&& ok_q &&& ok_b) == @high7 ->
+          scan_esc_ascii7(rest, orig, start, len + 7, acc)
+
+        ok_b < ok_q and ok_b < ok_c ->
+          dispatch_hit(bin, ok_b, :scan_esc_bs, orig, start, len, [acc, false])
+
+        ok_q < ok_b and ok_q < ok_c ->
+          dispatch_hit(bin, ok_q, :finish_esc_ascii_q, orig, start, len, [acc])
+
+        true ->
+          scan_esc_ascii_tail(bin, orig, start, len, acc)
       end
     else
       scan_esc_utf8(bin, orig, start, len, acc)

@@ -599,6 +599,96 @@ defmodule RFC7159ComplianceTest do
 
       assert Parser.parse(<<?", 0xED, 0xA0, 0x80, ?", ?x>>) ==
                {:error, {:unexpected_token, <<0xED, 0xA0, 0x80, ?", ?x>>}}
+
+      for doc <- [
+            ~S({"u":"http:\/\/a\/b\/c\/d","n":1}),
+            ~S({"u":"http:\/\/a\/b\/c\/d\/e\/f"}),
+            ~S({"a":"x\/y\/z" , "b":"p\/\/q" })
+          ] do
+        expected = ElixirJSON.decode!(doc)
+        assert Parser.parse(doc <> <<0xFF>>) == {:ok, expected, <<0xFF>>}
+      end
+    end
+
+    test "decodes object and top-level escaped strings across all SWAR hit offsets and handoffs" do
+      # Exercise every escape code, \/\/ coalescing, and 1..8 segments (in-parser 1..4 + handoff 5+).
+      cases = [
+        {~S({"v":"\/"}), %{"v" => "/"}},
+        {~S({"v":"\/\/"}), %{"v" => "//"}},
+        {~S({"v":"a\/\/"}), %{"v" => "a//"}},
+        {~S({"v":"a\/\/\/b"}), %{"v" => "a///b"}},
+        {~S({"v":"a\/\/\/\/b"}), %{"v" => "a////b"}},
+        {~S({"v":"a\/b","k":"c\nd\"e\\f\tg\rh\bi\fj"}),
+         %{"v" => "a/b", "k" => "c\nd\"e\\f\tg\rh\bi\fj"}},
+        {~S({"u":"http:\/\/a\/b\/c\/d\/e\/f\/g","n":2}),
+         %{"u" => "http://a/b/c/d/e/f/g", "n" => 2}},
+        {~S({"a":"x\/y","a":"p\/\/q"}), %{"a" => "p//q"}},
+        {~S({"a":"x\/y\/z\/w\/u" , "b":1}), %{"a" => "x/y/z/w/u", "b" => 1}},
+        {~S({"u":"http:\/\/host\/p\u0041\uD83D\uDE0D\/end"}), %{"u" => "http://host/pA😍/end"}},
+        {~S({"u":"http:\/\/host\/café\/🚀"}), %{"u" => "http://host/café/🚀"}}
+      ]
+
+      for {json, expected} <- cases do
+        assert ElixirJSON.decode!(json) == expected
+        assert {:ok, ^expected} = ElixirJSON.decode(json)
+      end
+
+      # Hit first \, second \, closing ", UTF-8, and control bytes at every 7-byte SWAR offset 0..6.
+      for p1 <- 0..6, p2 <- 0..6, p3 <- 0..6 do
+        s1 = String.duplicate("a", p1)
+        s2 = String.duplicate("b", p2)
+        s3 = String.duplicate("c", p3)
+
+        obj_json = ~s({"k":"#{s1}\\/#{s2}\\/#{s3}","z":1})
+        assert ElixirJSON.decode!(obj_json) == %{"k" => "#{s1}/#{s2}/#{s3}", "z" => 1}
+
+        obj_end = ~s({"k":"#{s1}\\/#{s2}\\/#{s3}"})
+        assert ElixirJSON.decode!(obj_end) == %{"k" => "#{s1}/#{s2}/#{s3}"}
+
+        # Trigger Parser.String scan_esc_ascii and post-ramp scan_esc_ascii7 exact SWAR jumps.
+        ramp = String.duplicate("r", 28)
+        top_json = ~s("#{s1}\\n#{s2}\\n#{ramp}#{s3}\\n#{s2}")
+        assert ElixirJSON.decode!(top_json) == "#{s1}\n#{s2}\n#{ramp}#{s3}\n#{s2}"
+
+        arr_json = ~s(["#{s1}\\/#{s2}\\/#{s3}"])
+        assert ElixirJSON.decode!(arr_json) == ["#{s1}/#{s2}/#{s3}"]
+      end
+
+      # Handoff from 1..4 simple escapes to valid UTF-8, invalid UTF-8, \u, bad escape, control byte.
+      for seg_count <- 1..4 do
+        prefix = String.duplicate("ab\\/", seg_count)
+        expected_prefix = String.duplicate("ab/", seg_count)
+
+        assert ElixirJSON.decode!(~s({"k":"#{prefix}éx"})) == %{"k" => expected_prefix <> "éx"}
+
+        assert ElixirJSON.decode!(~s({"k":"#{prefix}\\u272d"})) ==
+                 %{"k" => expected_prefix <> "✭"}
+
+        assert {:error, {:unexpected_token, _}} =
+                 ElixirJSON.decode(<<"{\"k\":\"", prefix::binary, 0xFF, "\"}">>)
+
+        assert {:error, {:unexpected_token, _}} =
+                 ElixirJSON.decode(~s({"k":"#{prefix}\\q"}))
+
+        assert {:error, :unexpected_end_of_buffer} =
+                 ElixirJSON.decode(~s({"k":"#{prefix}\\))
+
+        for pos <- 0..6 do
+          pad = String.duplicate("x", pos)
+
+          assert {:error, {:unexpected_token, _}} =
+                   ElixirJSON.decode(<<"{\"k\":\"", prefix::binary, pad::binary, 0x01, "y\"}">>)
+
+          assert {:error, {:unexpected_token, _}} =
+                   ElixirJSON.decode(<<"{\"k\":\"", pad::binary, 0x01, "\\/y\"}">>)
+
+          assert {:error, {:unexpected_token, _}} =
+                   ElixirJSON.decode(<<"{\"k\":\"", pad::binary, "\\/", 0x01, "y\"}">>)
+
+          assert {:error, {:unexpected_token, _}} =
+                   ElixirJSON.decode(<<"\"\\n", pad::binary, 0x01, "zzzzzzz\"">>)
+        end
+      end
     end
 
     test "Parser.Unicode handles valid and invalid surrogate pairs" do
