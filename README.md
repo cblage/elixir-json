@@ -1,6 +1,6 @@
 # [Elixir JSON](https://hex.pm/packages/json)
 
-[![Build Status](https://travis-ci.org/cblage/elixir-json.svg?branch=master)](https://travis-ci.org/cblage/elixir-json) [![Hex.pm](https://img.shields.io/hexpm/dt/json.svg?style=flat-square)](https://hex.pm/packages/json) [![Coverage Status](https://coveralls.io/repos/github/cblage/elixir-json/badge.svg?branch=master)](https://coveralls.io/github/cblage/elixir-json?branch=master) [![Inline docs](http://inch-ci.org/github/cblage/elixir-json.svg)](http://inch-ci.org/github/cblage/elixir-json)
+[![CI](https://github.com/cblage/elixir-json/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/cblage/elixir-json/actions/workflows/ci.yml) [![Hex.pm](https://img.shields.io/hexpm/dt/json.svg?style=flat-square)](https://hex.pm/packages/json) [![Coverage Status](https://coveralls.io/repos/github/cblage/elixir-json/badge.svg?branch=master)](https://coveralls.io/github/cblage/elixir-json?branch=master) [![Inline docs](http://inch-ci.org/github/cblage/elixir-json.svg)](http://inch-ci.org/github/cblage/elixir-json)
                                                                                                                                      
 This library provides a natively implemented JSON encoder and decoder for Elixir.
 
@@ -24,7 +24,7 @@ Encoding an Elixir type
   # true
   list[:key]
   # "this will be a value"
-  {status, result} = JSON.encode(list)
+  {status, result} = ElixirJSON.encode(list)
   # {:ok, "{\"key\":\"this will be a value\"}"}
   String.length(result)
   # 41
@@ -36,7 +36,7 @@ Decoding a list from a string that contains JSON
 	JSON decode a string into an Elixir list
   "
   json_input = "{\"key\":\"this will be a value\"}"
-  {status, list} = JSON.decode(json_input)
+  {status, list} = ElixirJSON.decode(json_input)
 	{:ok, %{"key" => "this will be a value"}}
   list[:key]
   # nil
@@ -48,7 +48,7 @@ At any time, you can turn on verbose logging for this library only.
 To do so, head to config file of your application and add below lines:
 
 ```elixir
-use Mix.Config
+import Config
 
 config :logger, level: :debug
 

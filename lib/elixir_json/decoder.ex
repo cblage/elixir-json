@@ -1,4 +1,4 @@
-defprotocol JSON.Decoder do
+defprotocol ElixirJSON.Decoder do
   @moduledoc """
   Defines the protocol required for converting raw JSON into Elixir terms
   """
@@ -10,29 +10,31 @@ defprotocol JSON.Decoder do
   def decode(bitstring_or_char_list)
 end
 
-defmodule JSON.Decoder.DefaultImplementations do
-  require Logger
-  import JSON.Logger
+defmodule ElixirJSON.Decoder.DefaultImplementations do
+  @moduledoc false
 
-  defimpl JSON.Decoder, for: BitString do
+  require Logger
+  import ElixirJSON.Logger
+
+  defimpl ElixirJSON.Decoder, for: BitString do
     @moduledoc """
     JSON Decoder implementation for BitString values
     """
 
-    alias JSON.Parser, as: Parser
+    alias ElixirJSON.Parser, as: Parser
 
     @doc """
     decodes json in BitString format
 
     ## Examples
 
-        iex> JSON.Decoder.decode ""
+        iex> ElixirJSON.Decoder.decode ""
         {:error, :unexpected_end_of_buffer}
 
-        iex> JSON.Decoder.decode "face0ff"
+        iex> ElixirJSON.Decoder.decode "face0ff"
         {:error, {:unexpected_token, "face0ff"}}
 
-        iex> JSON.Decoder.decode "-hello"
+        iex> ElixirJSON.Decoder.decode "-hello"
         {:error, {:unexpected_token, "-hello"}}
 
     """
@@ -52,9 +54,7 @@ defmodule JSON.Decoder.DefaultImplementations do
 
         {:ok, value, rest} ->
           log(:debug, fn ->
-            "#{__MODULE__}.decode(#{inspect(bitstring)}) trimming remainder of JSON payload #{
-              inspect(rest)
-            }..."
+            "#{__MODULE__}.decode(#{inspect(bitstring)}) trimming remainder of JSON payload #{inspect(rest)}..."
           end)
 
           case rest |> String.trim() do
@@ -80,25 +80,25 @@ defmodule JSON.Decoder.DefaultImplementations do
     end
   end
 
-  defimpl JSON.Decoder, for: List do
+  defimpl ElixirJSON.Decoder, for: List do
     @moduledoc """
     JSON Decoder implementation for Charlist values
     """
 
-    alias JSON.Decoder, as: Decoder
+    alias ElixirJSON.Decoder, as: Decoder
 
     @doc """
     decodes json in BitString format
 
     ## Examples
 
-        iex> JSON.Decoder.decode ""
+        iex> ElixirJSON.Decoder.decode ""
         {:error, :unexpected_end_of_buffer}
 
-        iex> JSON.Decoder.decode "face0ff"
+        iex> ElixirJSON.Decoder.decode "face0ff"
         {:error, {:unexpected_token, "face0ff"}}
 
-        iex> JSON.Decoder.decode "-hello"
+        iex> ElixirJSON.Decoder.decode "-hello"
         {:error, {:unexpected_token, "-hello"}}
 
     """

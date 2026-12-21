@@ -1,9 +1,9 @@
-defmodule JSON.Parser.Unicode do
+defmodule ElixirJSON.Parser.Unicode do
   @moduledoc """
   Implements a JSON Unicode Parser for Bitstring values
   """
 
-  use Bitwise
+  import Bitwise
 
   @doc """
   parses a valid chain of escaped unicode and returns the string representation,
@@ -11,13 +11,13 @@ defmodule JSON.Parser.Unicode do
 
   ## Examples
 
-      iex> JSON.Parser.parse ""
+      iex> ElixirJSON.Parser.parse ""
       {:error, :unexpected_end_of_buffer}
 
-      iex> JSON.Parser.parse "face0ff"
+      iex> ElixirJSON.Parser.parse "face0ff"
       {:error, {:unexpected_token, "face0ff"}}
 
-      iex> JSON.Parser.parse "-hello"
+      iex> ElixirJSON.Parser.parse "-hello"
       {:error, {:unexpected_token, "-hello"}}
 
   """

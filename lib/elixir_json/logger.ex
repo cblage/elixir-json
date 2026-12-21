@@ -1,17 +1,16 @@
-defmodule JSON.Logger do
+defmodule ElixirJSON.Logger do
   @moduledoc """
   Exposes separate log level configuration so developers can set logging
   verbosity for json library
 
   To configure log level only for json library, add following line in config file
 
-      use Mix.Config
+      import Config
       # to make json be very verbose
       config :json, log_level: :debug
       # to make json be silent
       config :json, log_level: :error
   """
-  require Logger
 
   @log_levels [:error, :warn, :info, :debug]
 
@@ -41,7 +40,7 @@ defmodule JSON.Logger do
   """
   defmacro log(level, message) do
     quote bind_quoted: [level: level, message: message] do
-      if level in JSON.Logger.allowed_levels() do
+      if level in ElixirJSON.Logger.allowed_levels() do
         Logger.log(level, message)
       else
         :ok

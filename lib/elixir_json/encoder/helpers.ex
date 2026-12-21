@@ -1,9 +1,9 @@
-defmodule JSON.Encoder.Helpers do
+defmodule ElixirJSON.Encoder.Helpers do
   @moduledoc """
-  Helper functions for JSON.Encoder
+  Helper functions for ElixirJSON.Encoder
   """
 
-  alias JSON.Encoder, as: Encoder
+  alias ElixirJSON.Encoder, as: Encoder
 
   @doc """
   Given an enumerable encode the enumerable as an array.
