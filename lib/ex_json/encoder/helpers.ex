@@ -5,7 +5,7 @@ defmodule ExJSON.Encoder.Helpers do
 
   import Bitwise
 
-  alias ExJSON.Encoder
+  alias ExJSON.Encoder.Iodata
 
   @check_pattern_key {__MODULE__, :check_pattern}
   @escape_pattern_key {__MODULE__, :escape_pattern}
@@ -124,7 +124,8 @@ defmodule ExJSON.Encoder.Helpers do
     coll |> Enum.to_list() |> dict_encode()
   end
 
-  defp check_pattern do
+  @doc false
+  def check_pattern do
     case :persistent_term.get(@check_pattern_key, :undefined) do
       :undefined ->
         pat = :binary.compile_pattern(@check_patterns)
@@ -135,6 +136,15 @@ defmodule ExJSON.Encoder.Helpers do
         pat
     end
   end
+
+  @doc false
+  def encode_iodata_value(term, cc), do: encode_iodata(term, cc)
+
+  @doc false
+  def encode_iodata_default(term), do: encode_iodata(term, check_pattern())
+
+  @doc false
+  def escape_inner_json(binary), do: escape_inner(binary, check_pattern())
 
   defp escape_pattern do
     case :persistent_term.get(@escape_pattern_key, :undefined) do
@@ -240,19 +250,11 @@ defmodule ExJSON.Encoder.Helpers do
   end
 
   defp encode_iodata(term, _cc) do
-    case Encoder.encode(term) do
-      {:ok, encoded} when is_binary(encoded) ->
-        validate_custom_utf8!(encoded)
-
-      {:error, reason} ->
-        throw({:ex_json_encode_error, reason})
-
-      other ->
-        throw({:ex_json_encode_error, other})
-    end
+    Iodata.encode_iodata(term, :default)
   end
 
-  defp validate_custom_utf8!(encoded) do
+  @doc false
+  def validate_custom_utf8!(encoded) do
     case :unicode.characters_to_binary(encoded) do
       ^encoded -> encoded
       _ -> throw({:ex_json_encode_error, :invalid_utf8})

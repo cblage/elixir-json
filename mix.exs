@@ -46,6 +46,7 @@ defmodule ExJSON.MixProject do
 
   defp deps do
     [
+      {:decimal, "~> 1.0 or ~> 2.0 or ~> 3.0", optional: true},
       {:benchee, "~> 1.5", only: :dev},
       {:jason, "~> 1.4", only: [:dev, :test]},
       {:ex_doc, "~> 0.40", only: :dev, runtime: false},

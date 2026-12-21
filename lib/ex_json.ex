@@ -9,12 +9,32 @@ defmodule ExJSON do
 
   alias ExJSON.Decoder
   alias ExJSON.Encoder.Helpers
+  alias ExJSON.Encoder.Options, as: EncodeOptions
+  alias ExJSON.Formatter
   alias ExJSON.Parser
+  alias ExJSON.Parser.Options, as: DecodeOptions
 
   @vsn "1.0.2"
 
+  @type escape_opt ::
+          :json | :html_safe | :javascript_safe | :javascript | :unicode_safe | :unicode
+  @type maps_opt :: :naive | :strict
+  @type encode_opt ::
+          {:escape, escape_opt()}
+          | {:maps, maps_opt()}
+          | {:pretty, boolean() | Formatter.opts()}
+  @type keys_opt :: :strings | :atoms | :atoms! | (String.t() -> term())
+  @type strings_opt :: :reference | :copy
+  @type decode_opt :: {:keys, keys_opt()} | {:strings, strings_opt()}
+
   @doc """
-  Returns a JSON string representation of the Elixir term
+  Returns a JSON string representation of the Elixir term.
+
+  ## Options
+
+    * `:escape` - `:json` (default), `:html_safe`, `:javascript_safe`, or `:unicode_safe`.
+    * `:maps` - `:naive` (default) or `:strict` (rejects duplicate encoded object keys).
+    * `:pretty` - `false` (default), `true`, or a keyword list accepted by `ExJSON.Formatter`.
 
   ## Examples
 
@@ -22,11 +42,16 @@ defmodule ExJSON do
       {:ok, "{\\\"result\\\":\\\"this will be a JSON result\\\"}"}
 
   """
-  @spec encode(term) :: {:ok, binary} | {:error, term}
-  defdelegate encode(term), to: Helpers
+  @spec encode(term(), [encode_opt()]) :: {:ok, binary()} | {:error, term()}
+  def encode(term, opts \\ [])
+  def encode(term, []), do: Helpers.encode(term)
+  def encode(term, opts), do: EncodeOptions.encode(term, opts)
 
   @doc """
-  Returns a JSON string representation of the Elixir term, raises errors when something bad happens
+  Returns a JSON string representation of the Elixir term, raising `ExJSON.Encoder.Error` on
+  failure.
+
+  Accepts the same options as `encode/2`.
 
   ## Examples
 
@@ -34,11 +59,15 @@ defmodule ExJSON do
       "{\\\"result\\\":\\\"this will be a JSON result\\\"}"
 
   """
-  @spec encode!(term) :: binary
-  defdelegate encode!(term), to: Helpers
+  @spec encode!(term(), [encode_opt()]) :: binary()
+  def encode!(term, opts \\ [])
+  def encode!(term, []), do: Helpers.encode!(term)
+  def encode!(term, opts), do: EncodeOptions.encode!(term, opts)
 
   @doc """
-  Returns a JSON iodata representation of the Elixir term
+  Returns a JSON iodata representation of the Elixir term.
+
+  Accepts the same options as `encode/2`.
 
   ## Examples
 
@@ -47,11 +76,16 @@ defmodule ExJSON do
       "{\\\"result\\\":\\\"this will be a JSON result\\\"}"
 
   """
-  @spec encode_to_iodata(term) :: {:ok, iodata} | {:error, term}
-  defdelegate encode_to_iodata(term), to: Helpers
+  @spec encode_to_iodata(term(), [encode_opt()]) :: {:ok, iodata()} | {:error, term()}
+  def encode_to_iodata(term, opts \\ [])
+  def encode_to_iodata(term, []), do: Helpers.encode_to_iodata(term)
+  def encode_to_iodata(term, opts), do: EncodeOptions.encode_to_iodata(term, opts)
 
   @doc """
-  Returns a JSON iodata representation of the Elixir term, raises errors when something bad happens
+  Returns a JSON iodata representation of the Elixir term, raising `ExJSON.Encoder.Error` on
+  failure.
+
+  Accepts the same options as `encode/2`.
 
   ## Examples
 
@@ -59,33 +93,52 @@ defmodule ExJSON do
       "{\\\"result\\\":\\\"this will be a JSON result\\\"}"
 
   """
-  @spec encode_to_iodata!(term) :: iodata
-  defdelegate encode_to_iodata!(term), to: Helpers
+  @spec encode_to_iodata!(term(), [encode_opt()]) :: iodata()
+  def encode_to_iodata!(term, opts \\ [])
+  def encode_to_iodata!(term, []), do: Helpers.encode_to_iodata!(term)
+  def encode_to_iodata!(term, opts), do: EncodeOptions.encode_to_iodata!(term, opts)
 
   @doc """
-  Converts a valid JSON string into an Elixir term
+  Converts a valid JSON string or charlist into an Elixir term.
+
+  ## Options
+
+    * `:keys` - `:strings` (default), `:atoms`, `:atoms!`, or a 1-arity function transforming each
+      object key string. Avoid `:atoms` on untrusted input because atoms are not garbage collected.
+    * `:strings` - `:reference` (default) or `:copy` (copies decoded strings so they do not retain
+      references to the original input binary).
 
   ## Examples
 
       iex> ExJSON.decode("{\\\"result\\\":\\\"this will be an Elixir result\\\"}")
       {:ok, Enum.into([{"result", "this will be an Elixir result"}], Map.new)}
   """
-  @spec decode(bitstring) :: {atom, term}
-  @spec decode(charlist) :: {atom, term}
-  def decode(binary) when is_binary(binary), do: Parser.decode(binary)
-  def decode(bitstring_or_char_list), do: Decoder.decode(bitstring_or_char_list)
+  @spec decode(bitstring() | charlist(), [decode_opt()]) :: {atom(), term()}
+  def decode(input, opts \\ [])
+  def decode(binary, []) when is_binary(binary), do: Parser.decode(binary)
+  def decode(bitstring_or_char_list, []), do: Decoder.decode(bitstring_or_char_list)
+
+  def decode(input, opts) do
+    case DecodeOptions.parse_opts!(opts) do
+      :default -> decode(input, [])
+      parsed -> DecodeOptions.decode(input, parsed)
+    end
+  end
 
   @doc """
-  Converts a valid JSON string into an Elixir term, raises errors when something bad happens
+  Converts a valid JSON string or charlist into an Elixir term, raising on failure.
+
+  Accepts the same options as `decode/2`.
 
   ## Examples
 
       iex> ExJSON.decode!("{\\\"result\\\":\\\"this will be an Elixir result\\\"}")
       Enum.into([{"result", "this will be an Elixir result"}], Map.new)
   """
-  @spec decode!(bitstring) :: term
-  @spec decode!(charlist) :: term
-  def decode!(binary) when is_binary(binary) do
+  @spec decode!(bitstring() | charlist(), [decode_opt()]) :: term()
+  def decode!(input, opts \\ [])
+
+  def decode!(binary, []) when is_binary(binary) do
     value = Parser.decode!(binary)
 
     log(:debug, fn ->
@@ -95,7 +148,7 @@ defmodule ExJSON do
     value
   end
 
-  def decode!(bitstring_or_char_list) do
+  def decode!(bitstring_or_char_list, []) do
     case decode(bitstring_or_char_list) do
       {:ok, value} ->
         log(:debug, fn ->
@@ -124,6 +177,13 @@ defmodule ExJSON do
         end)
 
         raise ExJSON.Decoder.Error
+    end
+  end
+
+  def decode!(input, opts) do
+    case DecodeOptions.parse_opts!(opts) do
+      :default -> decode!(input, [])
+      parsed -> DecodeOptions.decode!(input, parsed)
     end
   end
 end

@@ -60,3 +60,41 @@ defmodule ExJSON.DecoderTestSupport.CustomUnknownError do
     def decode(%{reason: reason}), do: {:error, reason}
   end
 end
+
+defmodule ExJSON.EncoderTestSupport.DerivedAll do
+  @moduledoc false
+  @derive ExJSON.Encoder
+  defstruct [:id, :name, :inserted_at]
+end
+
+defmodule ExJSON.EncoderTestSupport.DerivedOnly do
+  @moduledoc false
+  @derive {ExJSON.Encoder, only: [:name, :id]}
+  defstruct [:id, :name, :secret]
+end
+
+defmodule ExJSON.EncoderTestSupport.DerivedExcept do
+  @moduledoc false
+  @derive {ExJSON.Encoder, except: [:secret, :internal]}
+  defstruct [:id, :name, :secret, :internal]
+end
+
+defmodule ExJSON.EncoderTestSupport.DerivedEmpty do
+  @moduledoc false
+  @derive {ExJSON.Encoder, only: []}
+  defstruct [:secret]
+end
+
+defmodule ExJSON.EncoderTestSupport.DerivedSpecialKeys do
+  @moduledoc false
+  @derive ExJSON.Encoder
+  defstruct [:"a/b", :"x<y", :café, :_]
+end
+
+defmodule ExJSON.EncoderTestSupport.ExternalStruct do
+  @moduledoc false
+  defstruct [:label, :hidden]
+end
+
+require Protocol
+Protocol.derive(ExJSON.Encoder, ExJSON.EncoderTestSupport.ExternalStruct, only: [:label])

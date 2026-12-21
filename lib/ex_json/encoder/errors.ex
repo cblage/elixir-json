@@ -71,6 +71,10 @@ defmodule ExJSON.Encoder.Error do
     end
   end
 
+  defp format_error_info({:duplicate_key, key}) do
+    "duplicate key: #{format_error_info(key)}"
+  end
+
   defp format_error_info(info) when is_atom(info) or is_number(info), do: to_string(info)
   defp format_error_info(info), do: inspect(info)
 end

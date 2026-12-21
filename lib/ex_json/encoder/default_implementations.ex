@@ -132,10 +132,41 @@ defimpl ExJSON.Encoder, for: Map do
   def typeof(_), do: :object
 end
 
+defimpl ExJSON.Encoder, for: [Date, Time, NaiveDateTime, DateTime] do
+  @doc """
+  Encodes a calendar struct as an ISO 8601 JSON string
+  """
+  def encode(value), do: {:ok, <<?", @for.to_iso8601(value)::binary, ?">>}
+
+  @doc """
+  Returns :string
+  """
+  def typeof(_), do: :string
+end
+
+if Code.ensure_loaded?(Decimal) do
+  defimpl ExJSON.Encoder, for: Decimal do
+    @doc """
+    Encodes a Decimal struct as a JSON string
+    """
+    def encode(value), do: {:ok, <<?", Decimal.to_string(value, :normal)::binary, ?">>}
+
+    @doc """
+    Returns :string
+    """
+    def typeof(_), do: :string
+  end
+end
+
 defimpl ExJSON.Encoder, for: Any do
   @moduledoc """
-  Falllback module for encoding any other values
+  Fallback and `@derive` implementation for encoding structs and other values
   """
+
+  defmacro __deriving__(module, struct, opts) do
+    fields = fields_to_encode!(struct, opts)
+    build_derived_impls(module, fields)
+  end
 
   @doc """
   Encodes a map into a JSON object
@@ -157,4 +188,172 @@ defimpl ExJSON.Encoder, for: Any do
   """
   def typeof(struct) when is_map(struct), do: :object
   def typeof(_), do: :string
+
+  defp fields_to_encode!(struct, opts) when is_list(opts) do
+    validate_derive_opts!(opts)
+    fields = Map.keys(struct)
+    only = Keyword.get(opts, :only)
+    except = Keyword.get(opts, :except)
+
+    cond do
+      only != nil and except != nil ->
+        raise ArgumentError, "cannot specify both :only and :except when deriving ExJSON.Encoder"
+
+      only != nil ->
+        validate_derive_keys!(only, fields, :only)
+        validate_unique_keys!(only)
+        only
+
+      except != nil ->
+        validate_derive_keys!(except, fields, :except)
+        fields -- [:__struct__ | except]
+
+      true ->
+        fields -- [:__struct__]
+    end
+  end
+
+  defp fields_to_encode!(_struct, opts) do
+    raise ArgumentError,
+          "expected keyword list when deriving ExJSON.Encoder, got: #{inspect(opts)}"
+  end
+
+  defp validate_derive_opts!(opts) do
+    unless Keyword.keyword?(opts) do
+      raise ArgumentError,
+            "expected keyword list when deriving ExJSON.Encoder, got: #{inspect(opts)}"
+    end
+
+    case Keyword.keys(opts) -- [:only, :except] do
+      [] ->
+        :ok
+
+      unknown ->
+        raise ArgumentError,
+              "unknown options #{inspect(unknown)} when deriving ExJSON.Encoder (expected :only or :except)"
+    end
+  end
+
+  defp validate_derive_keys!(keys, fields, opt_name) when is_list(keys) do
+    case keys -- fields do
+      [] ->
+        :ok
+
+      missing ->
+        valid = fields -- [:__struct__]
+
+        raise ArgumentError,
+              "`#{inspect(opt_name)}` specified keys #{inspect(missing)} that are not defined in defstruct: #{inspect(valid)}"
+    end
+  end
+
+  defp validate_derive_keys!(keys, _fields, opt_name) do
+    raise ArgumentError,
+          "expected a list of field atoms for `#{inspect(opt_name)}`, got: #{inspect(keys)}"
+  end
+
+  defp validate_unique_keys!(keys) do
+    if length(keys) != length(Enum.uniq(keys)) do
+      raise ArgumentError, "`:only` contains duplicate keys: #{inspect(keys)}"
+    end
+  end
+
+  defp build_derived_impls(module, []) do
+    quote do
+      defimpl ExJSON.Encoder, for: unquote(module) do
+        def encode(_struct), do: {:ok, "{}"}
+        def typeof(_struct), do: :object
+      end
+
+      defimpl ExJSON.Encoder.Iodata, for: unquote(module) do
+        def encode_iodata(_struct, _opts), do: "{}"
+      end
+    end
+  end
+
+  defp build_derived_impls(module, fields) do
+    kv = Enum.map(fields, &{&1, generated_var(&1)})
+    cc_var = Macro.var(:cc, __MODULE__)
+    opts_var = Macro.var(:opts, __MODULE__)
+    default_iodata = build_default_iodata(kv, cc_var)
+    opts_iodata = build_opts_iodata(kv, opts_var)
+
+    quote do
+      defimpl ExJSON.Encoder, for: unquote(module) do
+        def encode(%{unquote_splicing(kv)}) do
+          unquote(cc_var) = ExJSON.Encoder.Helpers.check_pattern()
+          {:ok, :erlang.iolist_to_binary(unquote(default_iodata))}
+        catch
+          :throw, {:ex_json_encode_error, reason} -> {:error, reason}
+        end
+
+        def typeof(_struct), do: :object
+      end
+
+      defimpl ExJSON.Encoder.Iodata, for: unquote(module) do
+        def encode_iodata(%{unquote_splicing(kv)}, :default) do
+          unquote(cc_var) = ExJSON.Encoder.Helpers.check_pattern()
+          unquote(default_iodata)
+        end
+
+        def encode_iodata(%{unquote_splicing(kv)}, unquote(opts_var)) do
+          unquote(opts_iodata)
+        end
+      end
+    end
+  end
+
+  defp build_default_iodata(kv, cc_var) do
+    parts =
+      kv
+      |> Enum.with_index()
+      |> Enum.flat_map(fn {{field, var}, idx} ->
+        sep = if idx == 0, do: "{", else: ","
+        {:ok, encoded_key} = ExJSON.Encoder.Helpers.encode_string(Atom.to_string(field))
+        prefix = sep <> encoded_key <> ":"
+
+        [
+          prefix,
+          quote(do: ExJSON.Encoder.Helpers.encode_iodata_value(unquote(var), unquote(cc_var)))
+        ]
+      end)
+
+    parts ++ [?}]
+  end
+
+  defp build_opts_iodata(kv, opts_var) do
+    parts =
+      kv
+      |> Enum.with_index()
+      |> Enum.flat_map(fn {{field, var}, idx} ->
+        sep = if idx == 0, do: "{", else: ","
+        key_str = Atom.to_string(field)
+
+        key_parts =
+          if all_escape_safe_ascii?(key_str) do
+            ["#{sep}\"#{key_str}\":"]
+          else
+            [
+              sep,
+              quote(do: ExJSON.Encoder.Options.encode_key(unquote(key_str), unquote(opts_var))),
+              ?:
+            ]
+          end
+
+        key_parts ++
+          [quote(do: ExJSON.Encoder.Options.encode_value(unquote(var), unquote(opts_var)))]
+      end)
+
+    parts ++ [?}]
+  end
+
+  defp all_escape_safe_ascii?(<<c, rest::binary>>)
+       when c >= 0x20 and c < 0x7F and c != ?" and c != ?\\ and c != ?/ and c != ?<,
+       do: all_escape_safe_ascii?(rest)
+
+  defp all_escape_safe_ascii?(<<>>), do: true
+  defp all_escape_safe_ascii?(_), do: false
+
+  defp generated_var(:_), do: {:__, [generated: true], __MODULE__.Underscore}
+  defp generated_var(name), do: {name, [generated: true], __MODULE__}
 end

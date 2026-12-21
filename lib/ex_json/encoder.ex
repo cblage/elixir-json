@@ -3,6 +3,24 @@ defprotocol ExJSON.Encoder do
 
   @moduledoc """
   Defines the protocol required for converting Elixir types into JSON and inferring their json types.
+
+  ## Deriving
+
+  Structs can derive `ExJSON.Encoder` to omit `:__struct__`, pre-encode static field keys at compile
+  time, and propagate encoding options (`:escape`, `:maps`) into field values:
+
+      defmodule User do
+        @derive {ExJSON.Encoder, only: [:id, :name]}
+        defstruct [:id, :name, :password_hash]
+      end
+
+  Supported options:
+
+    * `:only` - encodes only the listed struct fields in the specified order.
+    * `:except` - encodes all struct fields except `:__struct__` and the listed fields.
+
+  When no options are given (`@derive ExJSON.Encoder`), all struct fields except `:__struct__` are
+  encoded.
   """
 
   @doc """
