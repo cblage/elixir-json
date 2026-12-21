@@ -5,12 +5,19 @@ defmodule ElixirJSON.Parser do
 
   import Bitwise
 
-  # 56-bit (7-byte) SWAR constants fit inside a 60-bit BEAM fixnum without heap allocation.
-  @ones7 0x01010101010101
+  alias ElixirJSON.Parser.Number, as: NumberParser
+  alias ElixirJSON.Parser.String, as: StringParser
+
+  # Borrow-free 56-bit (7-byte) SWAR constants fit inside a 60-bit BEAM fixnum.
+  @low7 0x7F7F7F7F7F7F7F
   @high7 0x80808080808080
-  @ctrl7 0x20202020202020
+  @add60_7 0x60606060606060
   @quot7 0x22222222222222
   @bslh7 0x5C5C5C5C5C5C5C
+
+  # Exact IEEE 754 binary64 powers of 10 (10^0..10^22 are exact in binary64).
+  @pow10 {1.0, 1.0e1, 1.0e2, 1.0e3, 1.0e4, 1.0e5, 1.0e6, 1.0e7, 1.0e8, 1.0e9, 1.0e10, 1.0e11,
+          1.0e12, 1.0e13, 1.0e14, 1.0e15, 1.0e16, 1.0e17, 1.0e18, 1.0e19, 1.0e20, 1.0e21, 1.0e22}
 
   @doc """
   parses a valid JSON value, returns its elixir representation
@@ -131,29 +138,14 @@ defmodule ElixirJSON.Parser do
 
   @doc false
   def parse_string(<<?", rest::binary>> = bin) do
-    run_partial(bin, fn _ -> scan_str_ret_swar(rest, bin, 1, 0) end)
+    run_partial(bin, fn _ -> scan_str_ret(rest, bin, 1, 0) end)
   end
 
   def parse_string(<<>>), do: {:error, :unexpected_end_of_buffer}
   def parse_string(other), do: {:error, {:unexpected_token, other}}
 
   @doc false
-  def parse_number(<<?-, d, rest::binary>> = bin) when d in ?0..?9 do
-    run_number(fn -> parse_neg_digit(d, rest, bin, 0) end)
-  end
-
-  def parse_number(<<?-, rest::binary>>) do
-    if rest == <<>>,
-      do: {:error, :unexpected_end_of_buffer},
-      else: {:error, {:unexpected_token, rest}}
-  end
-
-  def parse_number(<<d, rest::binary>> = bin) when d in ?0..?9 do
-    run_number(fn -> parse_pos_digit(d, rest, bin, 0) end)
-  end
-
-  def parse_number(<<>>), do: {:error, :unexpected_end_of_buffer}
-  def parse_number(other), do: {:error, {:unexpected_token, other}}
+  def parse_number(bin), do: NumberParser.parse_token(bin)
 
   defp decode_verified(bin) do
     {val, rest, _pos} = parse_value(bin, bin, 0)
@@ -204,13 +196,6 @@ defmodule ElixirJSON.Parser do
     end
   end
 
-  defp run_number(fun) do
-    {val, rest, _pos} = fun.()
-    {:ok, val, rest}
-  catch
-    :throw, reason -> {:error, reason}
-  end
-
   defp finish_decode(<<ws, rest::binary>>, val) when ws in [?\s, ?\n, ?\r, ?\t],
     do: finish_decode(rest, val)
 
@@ -232,7 +217,7 @@ defmodule ElixirJSON.Parser do
   defp parse_value(bin, orig, pos), do: parse_value_strict(bin, orig, pos)
 
   defp parse_value_strict(<<?", rest::binary>>, orig, pos),
-    do: scan_str_ret_swar(rest, orig, pos + 1, 0)
+    do: scan_str_ret(rest, orig, pos + 1, 0)
 
   defp parse_value_strict(<<?{, rest::binary>>, orig, pos),
     do: parse_obj_start(rest, orig, pos + 1)
@@ -247,22 +232,56 @@ defmodule ElixirJSON.Parser do
 
   defp parse_value_strict(<<?n, ?u, ?l, ?l, rest::binary>>, _orig, pos), do: {nil, rest, pos + 4}
 
-  defp parse_value_strict(<<?-, d, rest::binary>>, orig, pos) when d in ?0..?9,
-    do: parse_neg_digit(d, rest, orig, pos)
+  defp parse_value_strict(<<?-, ?0, rest::binary>>, orig, pos),
+    do: NumberParser.parse_neg_zero(rest, orig, pos)
 
-  defp parse_value_strict(<<d, rest::binary>>, orig, pos) when d in ?0..?9,
-    do: parse_pos_digit(d, rest, orig, pos)
+  defp parse_value_strict(<<?-, d, rest::binary>>, orig, pos) when d in ?1..?9,
+    do: NumberParser.parse_neg_int(rest, d - ?0, orig, pos, 2)
+
+  defp parse_value_strict(<<?0, rest::binary>>, orig, pos),
+    do: NumberParser.parse_zero(rest, orig, pos)
+
+  defp parse_value_strict(<<d, rest::binary>>, orig, pos) when d in ?1..?9,
+    do: NumberParser.parse_pos_int(rest, d - ?0, orig, pos, 1)
 
   defp parse_value_strict(<<>>, _orig, _pos), do: throw(:unexpected_end_of_buffer)
   defp parse_value_strict(other, _orig, _pos), do: throw({:unexpected_token, other})
 
   # Arrays
-  defp parse_arr_start(<<ws, rest::binary>>, orig, pos) when ws in [?\s, ?\n, ?\r, ?\t],
-    do: parse_arr_start(rest, orig, pos + 1)
+  defp parse_arr_start(<<?", rest::binary>>, orig, pos),
+    do: scan_str_arr(rest, orig, pos + 1, 0, [])
+
+  defp parse_arr_start(<<?{, rest::binary>>, orig, pos) do
+    {val, after_val, next_pos} = parse_obj_start(rest, orig, pos + 1)
+    parse_arr_rest(after_val, orig, next_pos, [val])
+  end
 
   defp parse_arr_start(<<?], rest::binary>>, _orig, pos), do: {[], rest, pos + 1}
+
+  defp parse_arr_start(<<?\n, 0x20202020::32, rest::binary>>, orig, pos),
+    do: parse_arr_start_ws(rest, orig, pos + 5)
+
+  defp parse_arr_start(<<?\n, 0x2020::16, rest::binary>>, orig, pos),
+    do: parse_arr_start_ws(rest, orig, pos + 3)
+
+  defp parse_arr_start(<<ws, rest::binary>>, orig, pos) when ws in [?\s, ?\n, ?\r, ?\t],
+    do: parse_arr_start_ws(rest, orig, pos + 1)
+
   defp parse_arr_start(<<>>, _orig, _pos), do: throw(:unexpected_end_of_buffer)
   defp parse_arr_start(bin, orig, pos), do: parse_arr_val(bin, orig, pos, [])
+
+  defp parse_arr_start_ws(<<0x20202020::32, rest::binary>>, orig, pos),
+    do: parse_arr_start_ws(rest, orig, pos + 4)
+
+  defp parse_arr_start_ws(<<0x2020::16, rest::binary>>, orig, pos),
+    do: parse_arr_start_ws(rest, orig, pos + 2)
+
+  defp parse_arr_start_ws(<<ws, rest::binary>>, orig, pos) when ws in [?\s, ?\n, ?\r, ?\t],
+    do: parse_arr_start_ws(rest, orig, pos + 1)
+
+  defp parse_arr_start_ws(<<?], rest::binary>>, _orig, pos), do: {[], rest, pos + 1}
+  defp parse_arr_start_ws(<<>>, _orig, _pos), do: throw(:unexpected_end_of_buffer)
+  defp parse_arr_start_ws(bin, orig, pos), do: parse_arr_val(bin, orig, pos, [])
 
   defp parse_arr_val(<<?", rest::binary>>, orig, pos, acc),
     do: scan_str_arr(rest, orig, pos + 1, 0, acc)
@@ -277,22 +296,27 @@ defmodule ElixirJSON.Parser do
     parse_arr_rest(after_val, orig, next_pos, [val | acc])
   end
 
+  defp parse_arr_val(<<d, rest::binary>>, orig, pos, acc) when d in ?1..?9,
+    do: parse_pos_int_arr(rest, d - ?0, orig, pos, 1, acc)
+
   defp parse_arr_val(<<?0, ?., d, rest::binary>>, orig, pos, acc) when d in ?0..?9,
-    do: parse_frac_arr(rest, orig, pos, 3, acc)
+    do: parse_frac_arr(rest, d - ?0, 1, orig, pos, 3, acc)
 
   defp parse_arr_val(<<?0, e, rest::binary>>, orig, pos, acc) when e in [?e, ?E] do
-    {val, after_val, next_pos} = parse_int_exp(rest, orig, pos, 1, e)
+    {val, after_val, next_pos} = NumberParser.parse_int_exp(rest, orig, pos, 1, e)
     parse_arr_rest(after_val, orig, next_pos, [val | acc])
   end
 
   defp parse_arr_val(<<?0, rest::binary>>, orig, pos, acc),
     do: finish_arr_val(rest, orig, pos + 1, [0 | acc])
 
-  defp parse_arr_val(<<d, rest::binary>>, orig, pos, acc) when d in ?1..?9,
-    do: parse_pos_int_arr(rest, d - ?0, orig, pos, 1, acc)
+  defp parse_arr_val(<<?-, ?0, rest::binary>>, orig, pos, acc) do
+    {val, after_val, next_pos} = NumberParser.parse_neg_zero(rest, orig, pos)
+    finish_arr_val(after_val, orig, next_pos, [val | acc])
+  end
 
-  defp parse_arr_val(<<?-, d, rest::binary>>, orig, pos, acc) when d in ?0..?9 do
-    {val, after_val, next_pos} = parse_neg_digit(d, rest, orig, pos)
+  defp parse_arr_val(<<?-, d, rest::binary>>, orig, pos, acc) when d in ?1..?9 do
+    {val, after_val, next_pos} = NumberParser.parse_neg_int(rest, d - ?0, orig, pos, 2)
     finish_arr_val(after_val, orig, next_pos, [val | acc])
   end
 
@@ -305,17 +329,37 @@ defmodule ElixirJSON.Parser do
   defp parse_arr_val(<<?n, ?u, ?l, ?l, rest::binary>>, orig, pos, acc),
     do: parse_arr_rest(rest, orig, pos + 4, [nil | acc])
 
+  defp parse_arr_val(<<0x20202020::32, rest::binary>>, orig, pos, acc),
+    do: parse_arr_val_ws(rest, orig, pos + 4, acc)
+
   defp parse_arr_val(<<ws, rest::binary>>, orig, pos, acc) when ws in [?\s, ?\n, ?\r, ?\t],
-    do: parse_arr_val(rest, orig, pos + 1, acc)
+    do: parse_arr_val_ws(rest, orig, pos + 1, acc)
 
   defp parse_arr_val(<<>>, _orig, _pos, _acc), do: throw(:unexpected_end_of_buffer)
   defp parse_arr_val(other, _orig, _pos, _acc), do: throw({:unexpected_token, other})
+
+  defp parse_arr_val_ws(<<0x20202020::32, rest::binary>>, orig, pos, acc),
+    do: parse_arr_val_ws(rest, orig, pos + 4, acc)
+
+  defp parse_arr_val_ws(<<0x2020::16, rest::binary>>, orig, pos, acc),
+    do: parse_arr_val_ws(rest, orig, pos + 2, acc)
+
+  defp parse_arr_val_ws(<<ws, rest::binary>>, orig, pos, acc) when ws in [?\s, ?\n, ?\r, ?\t],
+    do: parse_arr_val_ws(rest, orig, pos + 1, acc)
+
+  defp parse_arr_val_ws(bin, orig, pos, acc), do: parse_arr_val(bin, orig, pos, acc)
 
   defp parse_arr_rest(<<?,, rest::binary>>, orig, pos, acc),
     do: parse_arr_val(rest, orig, pos + 1, acc)
 
   defp parse_arr_rest(<<?], rest::binary>>, _orig, pos, acc),
-    do: {:lists.reverse(acc), rest, pos + 1}
+    do: {finish_arr(acc), rest, pos + 1}
+
+  defp parse_arr_rest(<<0x20202020::32, rest::binary>>, orig, pos, acc),
+    do: parse_arr_rest(rest, orig, pos + 4, acc)
+
+  defp parse_arr_rest(<<0x2020::16, rest::binary>>, orig, pos, acc),
+    do: parse_arr_rest(rest, orig, pos + 2, acc)
 
   defp parse_arr_rest(<<ws, rest::binary>>, orig, pos, acc) when ws in [?\s, ?\n, ?\r, ?\t],
     do: parse_arr_rest(rest, orig, pos + 1, acc)
@@ -323,258 +367,452 @@ defmodule ElixirJSON.Parser do
   defp parse_arr_rest(<<>>, _orig, _pos, _acc), do: throw(:unexpected_end_of_buffer)
   defp parse_arr_rest(other, _orig, _pos, _acc), do: throw({:unexpected_token, other})
 
-  # Objects
+  @compile {:inline, finish_arr: 1}
+  defp finish_arr([a]), do: [a]
+  defp finish_arr([b, a]), do: [a, b]
+  defp finish_arr([c, b, a]), do: [a, b, c]
+  defp finish_arr([d, c, b, a]), do: [a, b, c, d]
+  defp finish_arr(acc), do: :lists.reverse(acc)
+
+  # Objects (track count to skip :lists.reverse when all keys are distinct)
   defp parse_obj_start(<<?", rest::binary>>, orig, pos),
-    do: scan_str_key(rest, orig, pos + 1, 0, [])
+    do: scan_str_key(rest, orig, pos + 1, 0, [], 0)
 
   defp parse_obj_start(<<?}, rest::binary>>, _orig, pos), do: {%{}, rest, pos + 1}
 
+  defp parse_obj_start(<<?\n, 0x20202020::32, rest::binary>>, orig, pos),
+    do: parse_obj_start_ws(rest, orig, pos + 5)
+
+  defp parse_obj_start(<<?\n, 0x2020::16, rest::binary>>, orig, pos),
+    do: parse_obj_start_ws(rest, orig, pos + 3)
+
   defp parse_obj_start(<<ws, rest::binary>>, orig, pos) when ws in [?\s, ?\n, ?\r, ?\t],
-    do: parse_obj_start(rest, orig, pos + 1)
+    do: parse_obj_start_ws(rest, orig, pos + 1)
 
   defp parse_obj_start(<<>>, _orig, _pos), do: throw(:unexpected_end_of_buffer)
   defp parse_obj_start(other, _orig, _pos), do: throw({:unexpected_token, other})
 
-  defp parse_obj_next_key(<<?", rest::binary>>, orig, pos, acc),
-    do: scan_str_key(rest, orig, pos + 1, 0, acc)
+  defp parse_obj_start_ws(<<0x20202020::32, rest::binary>>, orig, pos),
+    do: parse_obj_start_ws(rest, orig, pos + 4)
 
-  defp parse_obj_next_key(<<ws, rest::binary>>, orig, pos, acc) when ws in [?\s, ?\n, ?\r, ?\t],
-    do: parse_obj_next_key(rest, orig, pos + 1, acc)
+  defp parse_obj_start_ws(<<0x2020::16, rest::binary>>, orig, pos),
+    do: parse_obj_start_ws(rest, orig, pos + 2)
 
-  defp parse_obj_next_key(<<>>, _orig, _pos, _acc), do: throw(:unexpected_end_of_buffer)
-  defp parse_obj_next_key(other, _orig, _pos, _acc), do: throw({:unexpected_token, other})
+  defp parse_obj_start_ws(<<ws, rest::binary>>, orig, pos) when ws in [?\s, ?\n, ?\r, ?\t],
+    do: parse_obj_start_ws(rest, orig, pos + 1)
 
-  defp parse_colon(<<?:, rest::binary>>, orig, pos, key, acc),
-    do: parse_obj_val(rest, orig, pos + 1, key, acc)
+  defp parse_obj_start_ws(<<?", rest::binary>>, orig, pos),
+    do: scan_str_key(rest, orig, pos + 1, 0, [], 0)
 
-  defp parse_colon(<<ws, rest::binary>>, orig, pos, key, acc) when ws in [?\s, ?\n, ?\r, ?\t],
-    do: parse_colon(rest, orig, pos + 1, key, acc)
+  defp parse_obj_start_ws(<<?}, rest::binary>>, _orig, pos), do: {%{}, rest, pos + 1}
+  defp parse_obj_start_ws(<<>>, _orig, _pos), do: throw(:unexpected_end_of_buffer)
+  defp parse_obj_start_ws(other, _orig, _pos), do: throw({:unexpected_token, other})
 
-  defp parse_colon(<<>>, _orig, _pos, _key, _acc), do: throw(:unexpected_end_of_buffer)
-  defp parse_colon(other, _orig, _pos, _key, _acc), do: throw({:unexpected_token, other})
+  defp parse_obj_next_key(<<?", rest::binary>>, orig, pos, acc, count),
+    do: scan_str_key(rest, orig, pos + 1, 0, acc, count)
 
-  defp parse_obj_val(<<?", rest::binary>>, orig, pos, key, acc),
-    do: scan_str_obj(rest, orig, pos + 1, 0, key, acc)
+  defp parse_obj_next_key(<<?\n, 0x20202020::32, rest::binary>>, orig, pos, acc, count),
+    do: parse_obj_next_key_ws(rest, orig, pos + 5, acc, count)
 
-  defp parse_obj_val(<<?0, ?., d, rest::binary>>, orig, pos, key, acc) when d in ?0..?9,
-    do: parse_frac_obj(rest, orig, pos, 3, key, acc)
+  defp parse_obj_next_key(<<?\n, 0x2020::16, rest::binary>>, orig, pos, acc, count),
+    do: parse_obj_next_key_ws(rest, orig, pos + 3, acc, count)
 
-  defp parse_obj_val(<<?0, e, rest::binary>>, orig, pos, key, acc) when e in [?e, ?E] do
-    {val, after_val, next_pos} = parse_int_exp(rest, orig, pos, 1, e)
-    parse_obj_rest(after_val, orig, next_pos, [{key, val} | acc])
-  end
+  defp parse_obj_next_key(<<?\s, ?\n, rest::binary>>, orig, pos, acc, count),
+    do: parse_obj_next_key_ws(rest, orig, pos + 2, acc, count)
 
-  defp parse_obj_val(<<?0, rest::binary>>, orig, pos, key, acc),
-    do: finish_obj_val(rest, orig, pos + 1, [{key, 0} | acc])
+  defp parse_obj_next_key(<<ws, rest::binary>>, orig, pos, acc, count)
+       when ws in [?\s, ?\n, ?\r, ?\t],
+       do: parse_obj_next_key_ws(rest, orig, pos + 1, acc, count)
 
-  defp parse_obj_val(<<d, rest::binary>>, orig, pos, key, acc) when d in ?1..?9,
-    do: parse_pos_int_obj(rest, d - ?0, orig, pos, 1, key, acc)
+  defp parse_obj_next_key(<<>>, _orig, _pos, _acc, _count), do: throw(:unexpected_end_of_buffer)
+  defp parse_obj_next_key(other, _orig, _pos, _acc, _count), do: throw({:unexpected_token, other})
 
-  defp parse_obj_val(<<?{, rest::binary>>, orig, pos, key, acc) do
-    {val, after_val, next_pos} = parse_obj_start(rest, orig, pos + 1)
-    parse_obj_rest(after_val, orig, next_pos, [{key, val} | acc])
-  end
+  defp parse_obj_next_key_ws(<<0x20202020::32, rest::binary>>, orig, pos, acc, count),
+    do: parse_obj_next_key_ws(rest, orig, pos + 4, acc, count)
 
-  defp parse_obj_val(<<?[, rest::binary>>, orig, pos, key, acc) do
-    {val, after_val, next_pos} = parse_arr_start(rest, orig, pos + 1)
-    parse_obj_rest(after_val, orig, next_pos, [{key, val} | acc])
-  end
+  defp parse_obj_next_key_ws(<<0x2020::16, rest::binary>>, orig, pos, acc, count),
+    do: parse_obj_next_key_ws(rest, orig, pos + 2, acc, count)
 
-  defp parse_obj_val(<<?-, d, rest::binary>>, orig, pos, key, acc) when d in ?0..?9 do
-    {val, after_val, next_pos} = parse_neg_digit(d, rest, orig, pos)
-    finish_obj_val(after_val, orig, next_pos, [{key, val} | acc])
-  end
+  defp parse_obj_next_key_ws(<<ws, rest::binary>>, orig, pos, acc, count)
+       when ws in [?\s, ?\n, ?\r, ?\t],
+       do: parse_obj_next_key_ws(rest, orig, pos + 1, acc, count)
 
-  defp parse_obj_val(<<?t, ?r, ?u, ?e, rest::binary>>, orig, pos, key, acc),
-    do: parse_obj_rest(rest, orig, pos + 4, [{key, true} | acc])
+  defp parse_obj_next_key_ws(<<?", rest::binary>>, orig, pos, acc, count),
+    do: scan_str_key(rest, orig, pos + 1, 0, acc, count)
 
-  defp parse_obj_val(<<?f, ?a, ?l, ?s, ?e, rest::binary>>, orig, pos, key, acc),
-    do: parse_obj_rest(rest, orig, pos + 5, [{key, false} | acc])
-
-  defp parse_obj_val(<<?n, ?u, ?l, ?l, rest::binary>>, orig, pos, key, acc),
-    do: parse_obj_rest(rest, orig, pos + 4, [{key, nil} | acc])
-
-  defp parse_obj_val(<<ws, rest::binary>>, orig, pos, key, acc) when ws in [?\s, ?\n, ?\r, ?\t],
-    do: parse_obj_val(rest, orig, pos + 1, key, acc)
-
-  defp parse_obj_val(<<>>, _orig, _pos, _key, _acc), do: throw(:unexpected_end_of_buffer)
-  defp parse_obj_val(other, _orig, _pos, _key, _acc), do: throw({:unexpected_token, other})
-
-  defp parse_obj_rest(<<?,, rest::binary>>, orig, pos, acc),
-    do: parse_obj_next_key(rest, orig, pos + 1, acc)
-
-  defp parse_obj_rest(<<?}, rest::binary>>, _orig, pos, acc),
-    do: {:maps.from_list(:lists.reverse(acc)), rest, pos + 1}
-
-  defp parse_obj_rest(<<ws, rest::binary>>, orig, pos, acc) when ws in [?\s, ?\n, ?\r, ?\t],
-    do: parse_obj_rest(rest, orig, pos + 1, acc)
-
-  defp parse_obj_rest(<<>>, _orig, _pos, _acc), do: throw(:unexpected_end_of_buffer)
-  defp parse_obj_rest(other, _orig, _pos, _acc), do: throw({:unexpected_token, other})
-
-  # String scanners: safe-first short prefix -> 7-byte SWAR -> 1-byte tail.
-  defp scan_str_key(<<c, rest::binary>>, orig, start, len, acc)
-       when c >= 0x20 and c != ?" and c != ?\\ do
-    if len == 7 do
-      scan_str_key_swar(rest, orig, start, 8, acc)
-    else
-      scan_str_key(rest, orig, start, len + 1, acc)
-    end
-  end
-
-  defp scan_str_key(<<?", rest::binary>>, orig, start, len, acc),
-    do: finish_key(rest, orig, start + len + 1, binary_part(orig, start, len), acc)
-
-  defp scan_str_key(<<?\\, rest::binary>>, orig, start, len, acc) do
-    {key, after_key, next_pos} =
-      parse_escape_bin(rest, orig, start + len + 1, binary_part(orig, start, len))
-
-    parse_colon(after_key, orig, next_pos, key, acc)
-  end
-
-  defp scan_str_key(<<>>, _orig, _start, _len, _acc), do: throw(:unexpected_end_of_buffer)
-  defp scan_str_key(other, _orig, _start, _len, _acc), do: throw({:unexpected_token, other})
-
-  defp finish_key(<<?:, ?", rest::binary>>, orig, pos, key, acc),
-    do: scan_str_obj(rest, orig, pos + 2, 0, key, acc)
-
-  defp finish_key(<<?:, rest::binary>>, orig, pos, key, acc),
-    do: parse_obj_val(rest, orig, pos + 1, key, acc)
-
-  defp finish_key(rest, orig, pos, key, acc),
-    do: parse_colon(rest, orig, pos, key, acc)
-
-  defp scan_str_key_swar(<<w::56, rest::binary>> = bin, orig, start, len, acc) do
-    if swar_safe7?(w) do
-      scan_str_key_swar(rest, orig, start, len + 7, acc)
-    else
-      scan_str_key_tail(bin, orig, start, len, acc)
-    end
-  end
-
-  defp scan_str_key_swar(bin, orig, start, len, acc),
-    do: scan_str_key_tail(bin, orig, start, len, acc)
-
-  defp scan_str_key_tail(<<c, rest::binary>>, orig, start, len, acc)
-       when c >= 0x20 and c != ?" and c != ?\\,
-       do: scan_str_key_tail(rest, orig, start, len + 1, acc)
-
-  defp scan_str_key_tail(<<?", rest::binary>>, orig, start, len, acc),
-    do: finish_key(rest, orig, start + len + 1, binary_part(orig, start, len), acc)
-
-  defp scan_str_key_tail(<<?\\, rest::binary>>, orig, start, len, acc) do
-    {key, after_key, next_pos} =
-      parse_escape_bin(rest, orig, start + len + 1, binary_part(orig, start, len))
-
-    parse_colon(after_key, orig, next_pos, key, acc)
-  end
-
-  defp scan_str_key_tail(<<>>, _orig, _start, _len, _acc), do: throw(:unexpected_end_of_buffer)
-  defp scan_str_key_tail(other, _orig, _start, _len, _acc), do: throw({:unexpected_token, other})
-
-  defp scan_str_obj(<<c, rest::binary>>, orig, start, len, key, acc)
-       when c >= 0x20 and c != ?" and c != ?\\ do
-    if len == 7 do
-      scan_str_obj_swar(rest, orig, start, 8, key, acc)
-    else
-      scan_str_obj(rest, orig, start, len + 1, key, acc)
-    end
-  end
-
-  defp scan_str_obj(<<?", rest::binary>>, orig, start, len, key, acc),
-    do: finish_obj_val(rest, orig, start + len + 1, [{key, binary_part(orig, start, len)} | acc])
-
-  defp scan_str_obj(<<?\\, rest::binary>>, orig, start, len, key, acc) do
-    {val, after_val, next_pos} =
-      parse_escape_bin(rest, orig, start + len + 1, binary_part(orig, start, len))
-
-    parse_obj_rest(after_val, orig, next_pos, [{key, val} | acc])
-  end
-
-  defp scan_str_obj(<<>>, _orig, _start, _len, _key, _acc), do: throw(:unexpected_end_of_buffer)
-  defp scan_str_obj(other, _orig, _start, _len, _key, _acc), do: throw({:unexpected_token, other})
-
-  defp finish_obj_val(<<?,, ?", rest::binary>>, orig, pos, acc),
-    do: scan_str_key(rest, orig, pos + 2, 0, acc)
-
-  defp finish_obj_val(<<?}, rest::binary>>, _orig, pos, acc),
-    do: {:maps.from_list(:lists.reverse(acc)), rest, pos + 1}
-
-  defp finish_obj_val(rest, orig, pos, acc),
-    do: parse_obj_rest(rest, orig, pos, acc)
-
-  defp scan_str_obj_swar(<<w::56, rest::binary>> = bin, orig, start, len, key, acc) do
-    if swar_safe7?(w) do
-      scan_str_obj_swar(rest, orig, start, len + 7, key, acc)
-    else
-      scan_str_obj_tail(bin, orig, start, len, key, acc)
-    end
-  end
-
-  defp scan_str_obj_swar(bin, orig, start, len, key, acc),
-    do: scan_str_obj_tail(bin, orig, start, len, key, acc)
-
-  defp scan_str_obj_tail(<<c, rest::binary>>, orig, start, len, key, acc)
-       when c >= 0x20 and c != ?" and c != ?\\,
-       do: scan_str_obj_tail(rest, orig, start, len + 1, key, acc)
-
-  defp scan_str_obj_tail(<<?", rest::binary>>, orig, start, len, key, acc),
-    do: finish_obj_val(rest, orig, start + len + 1, [{key, binary_part(orig, start, len)} | acc])
-
-  defp scan_str_obj_tail(<<?\\, rest::binary>>, orig, start, len, key, acc) do
-    {val, after_val, next_pos} =
-      parse_escape_bin(rest, orig, start + len + 1, binary_part(orig, start, len))
-
-    parse_obj_rest(after_val, orig, next_pos, [{key, val} | acc])
-  end
-
-  defp scan_str_obj_tail(<<>>, _orig, _start, _len, _key, _acc),
+  defp parse_obj_next_key_ws(<<>>, _orig, _pos, _acc, _count),
     do: throw(:unexpected_end_of_buffer)
 
-  defp scan_str_obj_tail(other, _orig, _start, _len, _key, _acc),
+  defp parse_obj_next_key_ws(other, _orig, _pos, _acc, _count),
     do: throw({:unexpected_token, other})
 
-  defp scan_str_arr(<<c, rest::binary>>, orig, start, len, acc)
-       when c >= 0x20 and c != ?" and c != ?\\ do
-    if len == 7 do
-      scan_str_arr_swar(rest, orig, start, 8, acc)
-    else
-      scan_str_arr(rest, orig, start, len + 1, acc)
+  defp parse_colon(<<?:, ?\s, ?", rest::binary>>, orig, pos, key, acc, count),
+    do: scan_str_obj(rest, orig, pos + 3, 0, key, acc, count)
+
+  defp parse_colon(<<?:, ?\s, rest::binary>>, orig, pos, key, acc, count),
+    do: parse_obj_val(rest, orig, pos + 2, key, acc, count)
+
+  defp parse_colon(<<?:, rest::binary>>, orig, pos, key, acc, count),
+    do: parse_obj_val(rest, orig, pos + 1, key, acc, count)
+
+  defp parse_colon(<<ws, rest::binary>>, orig, pos, key, acc, count)
+       when ws in [?\s, ?\n, ?\r, ?\t],
+       do: parse_colon(rest, orig, pos + 1, key, acc, count)
+
+  defp parse_colon(<<>>, _orig, _pos, _key, _acc, _count), do: throw(:unexpected_end_of_buffer)
+  defp parse_colon(other, _orig, _pos, _key, _acc, _count), do: throw({:unexpected_token, other})
+
+  defp parse_obj_val(<<?", rest::binary>>, orig, pos, key, acc, count),
+    do: scan_str_obj(rest, orig, pos + 1, 0, key, acc, count)
+
+  defp parse_obj_val(<<d, rest::binary>>, orig, pos, key, acc, count) when d in ?1..?9,
+    do: parse_pos_int_obj(rest, d - ?0, orig, pos, 1, key, acc, count)
+
+  defp parse_obj_val(<<?0, ?., d, rest::binary>>, orig, pos, key, acc, count) when d in ?0..?9,
+    do: parse_frac_obj(rest, d - ?0, 1, orig, pos + 3, key, acc, count)
+
+  defp parse_obj_val(<<?0, e, rest::binary>>, orig, pos, key, acc, count) when e in [?e, ?E] do
+    {val, after_val, next_pos} = NumberParser.parse_int_exp(rest, orig, pos, 1, e)
+    parse_obj_rest(after_val, orig, next_pos, [{key, val} | acc], count + 1)
+  end
+
+  defp parse_obj_val(<<?0, rest::binary>>, orig, pos, key, acc, count),
+    do: finish_obj_val(rest, orig, pos + 1, [{key, 0} | acc], count + 1)
+
+  defp parse_obj_val(<<?{, rest::binary>>, orig, pos, key, acc, count) do
+    {val, after_val, next_pos} = parse_obj_start(rest, orig, pos + 1)
+    parse_obj_rest(after_val, orig, next_pos, [{key, val} | acc], count + 1)
+  end
+
+  defp parse_obj_val(<<?[, rest::binary>>, orig, pos, key, acc, count) do
+    {val, after_val, next_pos} = parse_arr_start(rest, orig, pos + 1)
+    parse_obj_rest(after_val, orig, next_pos, [{key, val} | acc], count + 1)
+  end
+
+  defp parse_obj_val(<<?n, ?u, ?l, ?l, rest::binary>>, orig, pos, key, acc, count),
+    do: finish_obj_val(rest, orig, pos + 4, [{key, nil} | acc], count + 1)
+
+  defp parse_obj_val(<<?t, ?r, ?u, ?e, rest::binary>>, orig, pos, key, acc, count),
+    do: finish_obj_val(rest, orig, pos + 4, [{key, true} | acc], count + 1)
+
+  defp parse_obj_val(<<?f, ?a, ?l, ?s, ?e, rest::binary>>, orig, pos, key, acc, count),
+    do: finish_obj_val(rest, orig, pos + 5, [{key, false} | acc], count + 1)
+
+  defp parse_obj_val(<<?-, ?0, rest::binary>>, orig, pos, key, acc, count) do
+    {val, after_val, next_pos} = NumberParser.parse_neg_zero(rest, orig, pos)
+    finish_obj_val(after_val, orig, next_pos, [{key, val} | acc], count + 1)
+  end
+
+  defp parse_obj_val(<<?-, d, rest::binary>>, orig, pos, key, acc, count) when d in ?1..?9 do
+    {val, after_val, next_pos} = NumberParser.parse_neg_int(rest, d - ?0, orig, pos, 2)
+    finish_obj_val(after_val, orig, next_pos, [{key, val} | acc], count + 1)
+  end
+
+  defp parse_obj_val(<<ws, rest::binary>>, orig, pos, key, acc, count)
+       when ws in [?\s, ?\n, ?\r, ?\t],
+       do: parse_obj_val(rest, orig, pos + 1, key, acc, count)
+
+  defp parse_obj_val(<<>>, _orig, _pos, _key, _acc, _count), do: throw(:unexpected_end_of_buffer)
+
+  defp parse_obj_val(other, _orig, _pos, _key, _acc, _count),
+    do: throw({:unexpected_token, other})
+
+  defp parse_obj_rest(<<?,, rest::binary>>, orig, pos, acc, count),
+    do: parse_obj_next_key(rest, orig, pos + 1, acc, count)
+
+  defp parse_obj_rest(<<?}, rest::binary>>, _orig, pos, acc, count),
+    do: {finish_map(acc, count), rest, pos + 1}
+
+  defp parse_obj_rest(<<0x20202020::32, rest::binary>>, orig, pos, acc, count),
+    do: parse_obj_rest(rest, orig, pos + 4, acc, count)
+
+  defp parse_obj_rest(<<0x2020::16, rest::binary>>, orig, pos, acc, count),
+    do: parse_obj_rest(rest, orig, pos + 2, acc, count)
+
+  defp parse_obj_rest(<<ws, rest::binary>>, orig, pos, acc, count)
+       when ws in [?\s, ?\n, ?\r, ?\t],
+       do: parse_obj_rest(rest, orig, pos + 1, acc, count)
+
+  defp parse_obj_rest(<<>>, _orig, _pos, _acc, _count), do: throw(:unexpected_end_of_buffer)
+  defp parse_obj_rest(other, _orig, _pos, _acc, _count), do: throw({:unexpected_token, other})
+
+  @compile {:inline, finish_map: 2}
+  defp finish_map([{k1, v1}], 1), do: %{k1 => v1}
+  defp finish_map([{k2, v2}, {k1, v1}], 2), do: %{k1 => v1, k2 => v2}
+  defp finish_map([{k3, v3}, {k2, v2}, {k1, v1}], 3), do: %{k1 => v1, k2 => v2, k3 => v3}
+
+  defp finish_map([{k4, v4}, {k3, v3}, {k2, v2}, {k1, v1}], 4),
+    do: %{k1 => v1, k2 => v2, k3 => v3, k4 => v4}
+
+  defp finish_map(acc, count) do
+    map = :maps.from_list(acc)
+    if map_size(map) == count, do: map, else: :maps.from_list(:lists.reverse(acc))
+  end
+
+  # Borrow-free 56-bit (7-byte) SWAR string scanners with exact closing-quote position dispatch.
+  @compile {:inline,
+            finish_key_lo: 7,
+            finish_key_hi: 8,
+            finish_obj_lo: 8,
+            finish_obj_hi: 8,
+            finish_arr_lo: 6,
+            finish_arr_hi: 7}
+
+  defp scan_str_key(<<w::56, rest::binary>> = bin, orig, start, len, acc, count) do
+    w_low = w &&& @low7
+    ok_q = (bxor(w_low, @quot7) + @low7 ||| w) &&& @high7
+    ok_b = ((w_low + @add60_7 &&& bxor(w_low, @bslh7) + @low7) ||| w) &&& @high7
+
+    cond do
+      (ok_q &&& ok_b) == @high7 ->
+        scan_str_key(rest, orig, start, len + 7, acc, count)
+
+      ok_q < ok_b and ok_q < 0x80808080000000 ->
+        finish_key_lo(bin, ok_q, orig, start, len, acc, count)
+
+      ok_q < ok_b ->
+        finish_key_hi(bin, rest, ok_q, orig, start, len, acc, count)
+
+      true ->
+        scan_str_key_tail(bin, orig, start, len, acc, count)
     end
   end
 
-  defp scan_str_arr(<<?", rest::binary>>, orig, start, len, acc),
-    do: finish_arr_val(rest, orig, start + len + 1, [binary_part(orig, start, len) | acc])
+  defp scan_str_key(bin, orig, start, len, acc, count),
+    do: scan_str_key_tail(bin, orig, start, len, acc, count)
 
-  defp scan_str_arr(<<?\\, rest::binary>>, orig, start, len, acc) do
-    {val, after_val, next_pos} =
-      parse_escape_bin(rest, orig, start + len + 1, binary_part(orig, start, len))
+  defp finish_key_lo(bin, ok_q, orig, start, len, acc, count) do
+    cond do
+      ok_q < 0x80000000000000 ->
+        <<_::8, after_q::binary>> = bin
+        finish_key(after_q, orig, start + len + 1, binary_part(orig, start, len), acc, count)
 
-    parse_arr_rest(after_val, orig, next_pos, [val | acc])
-  end
+      ok_q < 0x80800000000000 ->
+        <<_::16, after_q::binary>> = bin
+        finish_key(after_q, orig, start + len + 2, binary_part(orig, start, len + 1), acc, count)
 
-  defp scan_str_arr(<<>>, _orig, _start, _len, _acc), do: throw(:unexpected_end_of_buffer)
-  defp scan_str_arr(other, _orig, _start, _len, _acc), do: throw({:unexpected_token, other})
+      ok_q < 0x80808000000000 ->
+        <<_::24, after_q::binary>> = bin
+        finish_key(after_q, orig, start + len + 3, binary_part(orig, start, len + 2), acc, count)
 
-  defp finish_arr_val(<<?,, ?", rest::binary>>, orig, pos, acc),
-    do: scan_str_arr(rest, orig, pos + 2, 0, acc)
-
-  defp finish_arr_val(<<?], rest::binary>>, _orig, pos, acc),
-    do: {:lists.reverse(acc), rest, pos + 1}
-
-  defp finish_arr_val(rest, orig, pos, acc),
-    do: parse_arr_rest(rest, orig, pos, acc)
-
-  defp scan_str_arr_swar(<<w::56, rest::binary>> = bin, orig, start, len, acc) do
-    if swar_safe7?(w) do
-      scan_str_arr_swar(rest, orig, start, len + 7, acc)
-    else
-      scan_str_arr_tail(bin, orig, start, len, acc)
+      true ->
+        <<_::32, after_q::binary>> = bin
+        finish_key(after_q, orig, start + len + 4, binary_part(orig, start, len + 3), acc, count)
     end
   end
 
-  defp scan_str_arr_swar(bin, orig, start, len, acc),
+  defp finish_key_hi(bin, rest, ok_q, orig, start, len, acc, count) do
+    cond do
+      ok_q < 0x80808080800000 ->
+        <<_::40, after_q::binary>> = bin
+        finish_key(after_q, orig, start + len + 5, binary_part(orig, start, len + 4), acc, count)
+
+      ok_q < 0x80808080808000 ->
+        <<_::48, after_q::binary>> = bin
+        finish_key(after_q, orig, start + len + 6, binary_part(orig, start, len + 5), acc, count)
+
+      true ->
+        finish_key(rest, orig, start + len + 7, binary_part(orig, start, len + 6), acc, count)
+    end
+  end
+
+  defp scan_str_key_tail(<<c, rest::binary>>, orig, start, len, acc, count)
+       when c >= 0x20 and c != ?" and c != ?\\,
+       do: scan_str_key_tail(rest, orig, start, len + 1, acc, count)
+
+  defp scan_str_key_tail(<<?", rest::binary>>, orig, start, len, acc, count),
+    do: finish_key(rest, orig, start + len + 1, binary_part(orig, start, len), acc, count)
+
+  defp scan_str_key_tail(<<?\\, rest::binary>>, orig, start, len, acc, count) do
+    {key, after_key, next_pos} = StringParser.scan_escaped(rest, orig, start, len)
+    parse_colon(after_key, orig, next_pos, key, acc, count)
+  end
+
+  defp scan_str_key_tail(<<>>, _orig, _start, _len, _acc, _count),
+    do: throw(:unexpected_end_of_buffer)
+
+  defp scan_str_key_tail(other, _orig, _start, _len, _acc, _count),
+    do: throw({:unexpected_token, other})
+
+  defp finish_key(<<?:, ?", rest::binary>>, orig, pos, key, acc, count),
+    do: scan_str_obj(rest, orig, pos + 2, 0, key, acc, count)
+
+  defp finish_key(<<?:, ?\s, ?", rest::binary>>, orig, pos, key, acc, count),
+    do: scan_str_obj(rest, orig, pos + 3, 0, key, acc, count)
+
+  defp finish_key(<<?:, ?\s, rest::binary>>, orig, pos, key, acc, count),
+    do: parse_obj_val(rest, orig, pos + 2, key, acc, count)
+
+  defp finish_key(<<?:, rest::binary>>, orig, pos, key, acc, count),
+    do: parse_obj_val(rest, orig, pos + 1, key, acc, count)
+
+  defp finish_key(rest, orig, pos, key, acc, count),
+    do: parse_colon(rest, orig, pos, key, acc, count)
+
+  defp scan_str_obj(<<w::56, rest::binary>> = bin, orig, start, len, key, acc, count) do
+    w_low = w &&& @low7
+    ok_q = (bxor(w_low, @quot7) + @low7 ||| w) &&& @high7
+    ok_b = ((w_low + @add60_7 &&& bxor(w_low, @bslh7) + @low7) ||| w) &&& @high7
+
+    cond do
+      (ok_q &&& ok_b) == @high7 ->
+        scan_str_obj(rest, orig, start, len + 7, key, acc, count)
+
+      ok_q < ok_b and ok_q < 0x80808080000000 ->
+        finish_obj_lo(bin, ok_q, orig, start, len, key, acc, count)
+
+      ok_q < ok_b ->
+        finish_obj_hi(bin, ok_q, orig, start, len, key, acc, count)
+
+      true ->
+        scan_str_obj_tail(bin, orig, start, len, key, acc, count)
+    end
+  end
+
+  defp scan_str_obj(bin, orig, start, len, key, acc, count),
+    do: scan_str_obj_tail(bin, orig, start, len, key, acc, count)
+
+  defp finish_obj_lo(bin, ok_q, orig, start, len, key, acc, count) do
+    cond do
+      ok_q < 0x80000000000000 ->
+        <<_::8, after_q::binary>> = bin
+        val = binary_part(orig, start, len)
+        finish_obj_val(after_q, orig, start + len + 1, [{key, val} | acc], count + 1)
+
+      ok_q < 0x80800000000000 ->
+        <<_::16, after_q::binary>> = bin
+        val = binary_part(orig, start, len + 1)
+        finish_obj_val(after_q, orig, start + len + 2, [{key, val} | acc], count + 1)
+
+      ok_q < 0x80808000000000 ->
+        <<_::24, after_q::binary>> = bin
+        val = binary_part(orig, start, len + 2)
+        finish_obj_val(after_q, orig, start + len + 3, [{key, val} | acc], count + 1)
+
+      true ->
+        <<_::32, after_q::binary>> = bin
+        val = binary_part(orig, start, len + 3)
+        finish_obj_val(after_q, orig, start + len + 4, [{key, val} | acc], count + 1)
+    end
+  end
+
+  defp finish_obj_hi(bin, ok_q, orig, start, len, key, acc, count) do
+    cond do
+      ok_q < 0x80808080800000 ->
+        <<_::40, after_q::binary>> = bin
+        val = binary_part(orig, start, len + 4)
+        finish_obj_val(after_q, orig, start + len + 5, [{key, val} | acc], count + 1)
+
+      ok_q < 0x80808080808000 ->
+        <<_::48, after_q::binary>> = bin
+        val = binary_part(orig, start, len + 5)
+        finish_obj_val(after_q, orig, start + len + 6, [{key, val} | acc], count + 1)
+
+      true ->
+        <<_::56, after_q::binary>> = bin
+        val = binary_part(orig, start, len + 6)
+        finish_obj_val(after_q, orig, start + len + 7, [{key, val} | acc], count + 1)
+    end
+  end
+
+  defp scan_str_obj_tail(<<c, rest::binary>>, orig, start, len, key, acc, count)
+       when c >= 0x20 and c != ?" and c != ?\\,
+       do: scan_str_obj_tail(rest, orig, start, len + 1, key, acc, count)
+
+  defp scan_str_obj_tail(<<?", rest::binary>>, orig, start, len, key, acc, count) do
+    val = binary_part(orig, start, len)
+    finish_obj_val(rest, orig, start + len + 1, [{key, val} | acc], count + 1)
+  end
+
+  defp scan_str_obj_tail(<<?\\, rest::binary>>, orig, start, len, key, acc, count) do
+    {val, after_val, next_pos} = StringParser.scan_escaped(rest, orig, start, len)
+    parse_obj_rest(after_val, orig, next_pos, [{key, val} | acc], count + 1)
+  end
+
+  defp scan_str_obj_tail(<<>>, _orig, _start, _len, _key, _acc, _count),
+    do: throw(:unexpected_end_of_buffer)
+
+  defp scan_str_obj_tail(other, _orig, _start, _len, _key, _acc, _count),
+    do: throw({:unexpected_token, other})
+
+  defp finish_obj_val(<<?,, ?", rest::binary>>, orig, pos, acc, count),
+    do: scan_str_key(rest, orig, pos + 2, 0, acc, count)
+
+  defp finish_obj_val(<<?,, ?\n, 0x20202020::32, rest::binary>>, orig, pos, acc, count),
+    do: parse_obj_next_key_ws(rest, orig, pos + 6, acc, count)
+
+  defp finish_obj_val(<<?,, ?\n, 0x2020::16, rest::binary>>, orig, pos, acc, count),
+    do: parse_obj_next_key_ws(rest, orig, pos + 4, acc, count)
+
+  defp finish_obj_val(<<?,, ?\s, ?\n, rest::binary>>, orig, pos, acc, count),
+    do: parse_obj_next_key_ws(rest, orig, pos + 3, acc, count)
+
+  defp finish_obj_val(<<?}, rest::binary>>, _orig, pos, acc, count),
+    do: {finish_map(acc, count), rest, pos + 1}
+
+  defp finish_obj_val(<<?\n, 0x2020::16, rest::binary>>, orig, pos, acc, count),
+    do: parse_obj_rest(rest, orig, pos + 3, acc, count)
+
+  defp finish_obj_val(rest, orig, pos, acc, count),
+    do: parse_obj_rest(rest, orig, pos, acc, count)
+
+  defp scan_str_arr(<<w::56, rest::binary>> = bin, orig, start, len, acc) do
+    w_low = w &&& @low7
+    ok_q = (bxor(w_low, @quot7) + @low7 ||| w) &&& @high7
+    ok_b = ((w_low + @add60_7 &&& bxor(w_low, @bslh7) + @low7) ||| w) &&& @high7
+
+    cond do
+      (ok_q &&& ok_b) == @high7 ->
+        scan_str_arr(rest, orig, start, len + 7, acc)
+
+      ok_q < ok_b and ok_q < 0x80808080000000 ->
+        finish_arr_lo(bin, ok_q, orig, start, len, acc)
+
+      ok_q < ok_b ->
+        finish_arr_hi(bin, rest, ok_q, orig, start, len, acc)
+
+      true ->
+        scan_str_arr_tail(bin, orig, start, len, acc)
+    end
+  end
+
+  defp scan_str_arr(bin, orig, start, len, acc),
     do: scan_str_arr_tail(bin, orig, start, len, acc)
+
+  defp finish_arr_lo(bin, ok_q, orig, start, len, acc) do
+    cond do
+      ok_q < 0x80000000000000 ->
+        <<_::8, after_q::binary>> = bin
+        finish_arr_val(after_q, orig, start + len + 1, [binary_part(orig, start, len) | acc])
+
+      ok_q < 0x80800000000000 ->
+        <<_::16, after_q::binary>> = bin
+        finish_arr_val(after_q, orig, start + len + 2, [binary_part(orig, start, len + 1) | acc])
+
+      ok_q < 0x80808000000000 ->
+        <<_::24, after_q::binary>> = bin
+        finish_arr_val(after_q, orig, start + len + 3, [binary_part(orig, start, len + 2) | acc])
+
+      true ->
+        <<_::32, after_q::binary>> = bin
+        finish_arr_val(after_q, orig, start + len + 4, [binary_part(orig, start, len + 3) | acc])
+    end
+  end
+
+  defp finish_arr_hi(bin, rest, ok_q, orig, start, len, acc) do
+    cond do
+      ok_q < 0x80808080800000 ->
+        <<_::40, after_q::binary>> = bin
+        finish_arr_val(after_q, orig, start + len + 5, [binary_part(orig, start, len + 4) | acc])
+
+      ok_q < 0x80808080808000 ->
+        <<_::48, after_q::binary>> = bin
+        finish_arr_val(after_q, orig, start + len + 6, [binary_part(orig, start, len + 5) | acc])
+
+      true ->
+        finish_arr_val(rest, orig, start + len + 7, [binary_part(orig, start, len + 6) | acc])
+    end
+  end
 
   defp scan_str_arr_tail(<<c, rest::binary>>, orig, start, len, acc)
        when c >= 0x20 and c != ?" and c != ?\\,
@@ -584,24 +822,35 @@ defmodule ElixirJSON.Parser do
     do: finish_arr_val(rest, orig, start + len + 1, [binary_part(orig, start, len) | acc])
 
   defp scan_str_arr_tail(<<?\\, rest::binary>>, orig, start, len, acc) do
-    {val, after_val, next_pos} =
-      parse_escape_bin(rest, orig, start + len + 1, binary_part(orig, start, len))
-
+    {val, after_val, next_pos} = StringParser.scan_escaped(rest, orig, start, len)
     parse_arr_rest(after_val, orig, next_pos, [val | acc])
   end
 
   defp scan_str_arr_tail(<<>>, _orig, _start, _len, _acc), do: throw(:unexpected_end_of_buffer)
   defp scan_str_arr_tail(other, _orig, _start, _len, _acc), do: throw({:unexpected_token, other})
 
-  defp scan_str_ret_swar(<<w::56, rest::binary>> = bin, orig, start, len) do
-    if swar_safe7?(w) do
-      scan_str_ret_swar(rest, orig, start, len + 7)
+  defp finish_arr_val(<<?,, ?", rest::binary>>, orig, pos, acc),
+    do: scan_str_arr(rest, orig, pos + 2, 0, acc)
+
+  defp finish_arr_val(<<?], rest::binary>>, _orig, pos, acc),
+    do: {finish_arr(acc), rest, pos + 1}
+
+  defp finish_arr_val(rest, orig, pos, acc),
+    do: parse_arr_rest(rest, orig, pos, acc)
+
+  defp scan_str_ret(<<w::56, rest::binary>> = bin, orig, start, len) do
+    w_low = w &&& @low7
+    ok_q = (bxor(w_low, @quot7) + @low7 ||| w) &&& @high7
+    ok_b = ((w_low + @add60_7 &&& bxor(w_low, @bslh7) + @low7) ||| w) &&& @high7
+
+    if (ok_q &&& ok_b) == @high7 do
+      scan_str_ret(rest, orig, start, len + 7)
     else
       scan_str_ret_tail(bin, orig, start, len)
     end
   end
 
-  defp scan_str_ret_swar(bin, orig, start, len), do: scan_str_ret_tail(bin, orig, start, len)
+  defp scan_str_ret(bin, orig, start, len), do: scan_str_ret_tail(bin, orig, start, len)
 
   defp scan_str_ret_tail(<<c, rest::binary>>, orig, start, len)
        when c >= 0x20 and c != ?" and c != ?\\,
@@ -611,307 +860,94 @@ defmodule ElixirJSON.Parser do
     do: {binary_part(orig, start, len), rest, start + len + 1}
 
   defp scan_str_ret_tail(<<?\\, rest::binary>>, orig, start, len),
-    do: parse_escape_bin(rest, orig, start + len + 1, binary_part(orig, start, len))
+    do: StringParser.scan_escaped(rest, orig, start, len)
 
   defp scan_str_ret_tail(<<>>, _orig, _start, _len), do: throw(:unexpected_end_of_buffer)
   defp scan_str_ret_tail(other, _orig, _start, _len), do: throw({:unexpected_token, other})
 
-  @compile {:inline, swar_safe7?: 1}
-  defp swar_safe7?(w) do
-    q = bxor(w, @quot7)
-    s = bxor(w, @bslh7)
-
-    (((w - @ctrl7 &&& bnot(w)) |||
-        (q - @ones7 &&& bnot(q)) |||
-        (s - @ones7 &&& bnot(s))) &&& @high7) == 0
-  end
-
-  # Escaped strings: single appendable binary accumulator.
-  defp parse_escape_bin(<<?", rest::binary>>, orig, pos, acc),
-    do: scan_esc_cont(rest, orig, pos + 1, 0, <<acc::binary, ?">>)
-
-  defp parse_escape_bin(<<?\\, rest::binary>>, orig, pos, acc),
-    do: scan_esc_cont(rest, orig, pos + 1, 0, <<acc::binary, ?\\>>)
-
-  defp parse_escape_bin(<<?/, rest::binary>>, orig, pos, acc),
-    do: scan_esc_cont(rest, orig, pos + 1, 0, <<acc::binary, ?/>>)
-
-  defp parse_escape_bin(<<?b, rest::binary>>, orig, pos, acc),
-    do: scan_esc_cont(rest, orig, pos + 1, 0, <<acc::binary, ?\b>>)
-
-  defp parse_escape_bin(<<?f, rest::binary>>, orig, pos, acc),
-    do: scan_esc_cont(rest, orig, pos + 1, 0, <<acc::binary, ?\f>>)
-
-  defp parse_escape_bin(<<?n, rest::binary>>, orig, pos, acc),
-    do: scan_esc_cont(rest, orig, pos + 1, 0, <<acc::binary, ?\n>>)
-
-  defp parse_escape_bin(<<?r, rest::binary>>, orig, pos, acc),
-    do: scan_esc_cont(rest, orig, pos + 1, 0, <<acc::binary, ?\r>>)
-
-  defp parse_escape_bin(<<?t, rest::binary>>, orig, pos, acc),
-    do: scan_esc_cont(rest, orig, pos + 1, 0, <<acc::binary, ?\t>>)
-
-  defp parse_escape_bin(<<?u, a, b, c, d, rest::binary>>, orig, pos, acc) do
-    code = decode_hex4(a, b, c, d, rest)
-
-    cond do
-      code >= 0xD800 and code <= 0xDBFF ->
-        parse_low_surrogate(rest, orig, pos + 5, acc, code)
-
-      code >= 0xDC00 and code <= 0xDFFF ->
-        throw({:unexpected_token, <<a, b, c, d, rest::binary>>})
-
-      true ->
-        scan_esc_cont(rest, orig, pos + 5, 0, <<acc::binary, code::utf8>>)
-    end
-  end
-
-  defp parse_escape_bin(<<?u, rest::binary>>, _orig, _pos, _acc) do
-    throw_truncated_hex(rest)
-  end
-
-  defp parse_escape_bin(<<>>, _orig, _pos, _acc), do: throw(:unexpected_end_of_buffer)
-
-  defp parse_escape_bin(rest, _orig, _pos, _acc),
-    do: throw({:unexpected_token, <<?\\, rest::binary>>})
-
-  defp parse_low_surrogate(<<?\\, ?u, e, f, g, h, rest::binary>>, orig, pos, acc, high) do
-    low = decode_hex4(e, f, g, h, rest)
-
-    if low >= 0xDC00 and low <= 0xDFFF do
-      cp_val = 0x10000 + ((high &&& 0x3FF) <<< 10) + (low &&& 0x3FF)
-      scan_esc_cont(rest, orig, pos + 6, 0, <<acc::binary, cp_val::utf8>>)
-    else
-      throw({:unexpected_token, <<?\\, ?u, e, f, g, h, rest::binary>>})
-    end
-  end
-
-  defp parse_low_surrogate(<<?\\, ?u, rest::binary>>, _orig, _pos, _acc, _high),
-    do: throw_truncated_hex(rest)
-
-  defp parse_low_surrogate(<<>>, _orig, _pos, _acc, _high), do: throw(:unexpected_end_of_buffer)
-
-  defp parse_low_surrogate(<<?\\>>, _orig, _pos, _acc, _high),
-    do: throw(:unexpected_end_of_buffer)
-
-  defp parse_low_surrogate(rest, _orig, _pos, _acc, _high), do: throw({:unexpected_token, rest})
-
-  defp scan_esc_cont(<<?\\, rest::binary>>, orig, pos, 0, acc),
-    do: parse_escape_bin(rest, orig, pos + 1, acc)
-
-  defp scan_esc_cont(<<?", rest::binary>>, _orig, pos, 0, acc),
-    do: {acc, rest, pos + 1}
-
-  defp scan_esc_cont(<<w::56, rest::binary>> = bin, orig, start, len, acc) do
-    if swar_safe7?(w) do
-      scan_esc_cont(rest, orig, start, len + 7, acc)
-    else
-      scan_esc_tail(bin, orig, start, len, acc)
-    end
-  end
-
-  defp scan_esc_cont(bin, orig, start, len, acc), do: scan_esc_tail(bin, orig, start, len, acc)
-
-  defp scan_esc_tail(<<c, rest::binary>>, orig, start, len, acc)
-       when c >= 0x20 and c != ?" and c != ?\\,
-       do: scan_esc_tail(rest, orig, start, len + 1, acc)
-
-  defp scan_esc_tail(<<?", rest::binary>>, orig, start, len, acc),
-    do: {<<acc::binary, binary_part(orig, start, len)::binary>>, rest, start + len + 1}
-
-  defp scan_esc_tail(<<?\\, rest::binary>>, orig, start, len, acc) do
-    next_acc = <<acc::binary, binary_part(orig, start, len)::binary>>
-    parse_escape_bin(rest, orig, start + len + 1, next_acc)
-  end
-
-  defp scan_esc_tail(<<>>, _orig, _start, _len, _acc), do: throw(:unexpected_end_of_buffer)
-  defp scan_esc_tail(other, _orig, _start, _len, _acc), do: throw({:unexpected_token, other})
-
-  defp decode_hex4(a, b, c, d, rest) do
-    v1 = hex_nibble(a)
-    if v1 < 0, do: throw({:unexpected_token, <<a, b, c, d, rest::binary>>})
-    v2 = hex_nibble(b)
-    if v2 < 0, do: throw({:unexpected_token, <<b, c, d, rest::binary>>})
-    v3 = hex_nibble(c)
-    if v3 < 0, do: throw({:unexpected_token, <<c, d, rest::binary>>})
-    v4 = hex_nibble(d)
-    if v4 < 0, do: throw({:unexpected_token, <<d, rest::binary>>})
-    v1 <<< 12 ||| v2 <<< 8 ||| v3 <<< 4 ||| v4
-  end
-
-  @compile {:inline, hex_nibble: 1}
-  defp hex_nibble(c) when c in ?0..?9, do: c - ?0
-  defp hex_nibble(c) when c in ?a..?f, do: c - ?a + 10
-  defp hex_nibble(c) when c in ?A..?F, do: c - ?A + 10
-  defp hex_nibble(_c), do: -1
-
-  defp throw_truncated_hex(<<>>), do: throw(:unexpected_end_of_buffer)
-
-  defp throw_truncated_hex(<<c, rest::binary>> = bin) do
-    if hex_nibble(c) < 0, do: throw({:unexpected_token, bin}), else: throw_truncated_hex(rest)
-  end
-
-  # Numbers
-  defp parse_pos_digit(?0, rest, orig, pos), do: parse_zero_ret(rest, orig, pos, 1)
-  defp parse_pos_digit(d, rest, orig, pos), do: parse_pos_int_ret(rest, d - ?0, orig, pos, 1)
-
-  defp parse_neg_digit(?0, rest, orig, pos), do: parse_zero_ret(rest, orig, pos, 2)
-  defp parse_neg_digit(d, rest, orig, pos), do: parse_neg_int_ret(rest, d - ?0, orig, pos, 2)
-
-  defp parse_pos_int_obj(<<d, rest::binary>>, acc, orig, start, len, key, obj_acc)
+  # Hot positive integer and Clinger exact binary64 decimal fast paths inside objects/arrays
+  defp parse_pos_int_obj(<<d, rest::binary>>, acc, orig, start, len, key, obj_acc, count)
        when d in ?0..?9,
-       do: parse_pos_int_obj(rest, acc * 10 + (d - ?0), orig, start, len + 1, key, obj_acc)
+       do: parse_pos_int_obj(rest, acc * 10 + (d - ?0), orig, start, len + 1, key, obj_acc, count)
 
-  defp parse_pos_int_obj(<<?., d, rest::binary>>, _acc, orig, start, len, key, obj_acc)
+  defp parse_pos_int_obj(<<?., d, rest::binary>>, acc, orig, start, len, key, obj_acc, count)
        when d in ?0..?9,
-       do: parse_frac_obj(rest, orig, start, len + 2, key, obj_acc)
+       do:
+         parse_frac_obj(rest, acc * 10 + (d - ?0), 1, orig, start + len + 2, key, obj_acc, count)
 
-  defp parse_pos_int_obj(<<e, rest::binary>>, _acc, orig, start, len, key, obj_acc)
+  defp parse_pos_int_obj(<<e, rest::binary>>, _acc, orig, start, len, key, obj_acc, count)
        when e in [?e, ?E] do
-    {val, after_val, next_pos} = parse_int_exp(rest, orig, start, len, e)
-    parse_obj_rest(after_val, orig, next_pos, [{key, val} | obj_acc])
+    {val, after_val, next_pos} = NumberParser.parse_int_exp(rest, orig, start, len, e)
+    parse_obj_rest(after_val, orig, next_pos, [{key, val} | obj_acc], count + 1)
   end
 
-  defp parse_pos_int_obj(rest, acc, orig, start, len, key, obj_acc),
-    do: finish_obj_val(rest, orig, start + len, [{key, acc} | obj_acc])
+  defp parse_pos_int_obj(rest, acc, orig, start, len, key, obj_acc, count),
+    do: finish_obj_val(rest, orig, start + len, [{key, acc} | obj_acc], count + 1)
 
-  defp parse_frac_obj(<<d, rest::binary>>, orig, start, len, key, obj_acc) when d in ?0..?9,
-    do: parse_frac_obj(rest, orig, start, len + 1, key, obj_acc)
+  defp parse_frac_obj(<<d, rest::binary>>, acc, frac, orig, pos, key, obj_acc, count)
+       when d in ?0..?9,
+       do: parse_frac_obj(rest, acc * 10 + (d - ?0), frac + 1, orig, pos + 1, key, obj_acc, count)
 
-  defp parse_frac_obj(<<e, rest::binary>>, orig, start, len, key, obj_acc) when e in [?e, ?E] do
-    {val, after_val, next_pos} = parse_exp_sign(rest, orig, start, len + 1)
-    parse_obj_rest(after_val, orig, next_pos, [{key, val} | obj_acc])
+  defp parse_frac_obj(<<e, rest::binary>>, _acc, _frac, orig, pos, key, obj_acc, count)
+       when e in [?e, ?E] do
+    start = find_num_start(orig, pos - 1)
+    {val, after_val, next_pos} = NumberParser.parse_exp_sign(rest, orig, start, pos - start + 1)
+    parse_obj_rest(after_val, orig, next_pos, [{key, val} | obj_acc], count + 1)
   end
 
-  defp parse_frac_obj(rest, orig, start, len, key, obj_acc) do
-    val = parse_float!(binary_part(orig, start, len))
-    finish_obj_val(rest, orig, start + len, [{key, val} | obj_acc])
+  defp parse_frac_obj(rest, acc, frac, orig, pos, key, obj_acc, count) do
+    val =
+      if acc <= 9_007_199_254_740_992 and frac <= 22 do
+        acc / elem(@pow10, frac)
+      else
+        start = find_num_start(orig, pos - 1)
+        NumberParser.parse_float!(binary_part(orig, start, pos - start))
+      end
+
+    finish_obj_val(rest, orig, pos, [{key, val} | obj_acc], count + 1)
   end
+
+  defp find_num_start(orig, idx) when idx > 0 do
+    prev = :binary.at(orig, idx - 1)
+    if (prev >= ?0 and prev <= ?9) or prev == ?., do: find_num_start(orig, idx - 1), else: idx
+  end
+
+  defp find_num_start(_orig, idx), do: idx
 
   defp parse_pos_int_arr(<<d, rest::binary>>, acc, orig, start, len, arr_acc) when d in ?0..?9,
     do: parse_pos_int_arr(rest, acc * 10 + (d - ?0), orig, start, len + 1, arr_acc)
 
-  defp parse_pos_int_arr(<<?., d, rest::binary>>, _acc, orig, start, len, arr_acc)
+  defp parse_pos_int_arr(<<?., d, rest::binary>>, acc, orig, start, len, arr_acc)
        when d in ?0..?9,
-       do: parse_frac_arr(rest, orig, start, len + 2, arr_acc)
+       do: parse_frac_arr(rest, acc * 10 + (d - ?0), 1, orig, start, len + 2, arr_acc)
 
   defp parse_pos_int_arr(<<e, rest::binary>>, _acc, orig, start, len, arr_acc)
        when e in [?e, ?E] do
-    {val, after_val, next_pos} = parse_int_exp(rest, orig, start, len, e)
+    {val, after_val, next_pos} = NumberParser.parse_int_exp(rest, orig, start, len, e)
     parse_arr_rest(after_val, orig, next_pos, [val | arr_acc])
   end
 
   defp parse_pos_int_arr(rest, acc, orig, start, len, arr_acc),
     do: finish_arr_val(rest, orig, start + len, [acc | arr_acc])
 
-  defp parse_frac_arr(<<d, rest::binary>>, orig, start, len, arr_acc) when d in ?0..?9,
-    do: parse_frac_arr(rest, orig, start, len + 1, arr_acc)
+  defp parse_frac_arr(<<d, rest::binary>>, acc, frac, orig, start, len, arr_acc)
+       when d in ?0..?9,
+       do: parse_frac_arr(rest, acc * 10 + (d - ?0), frac + 1, orig, start, len + 1, arr_acc)
 
-  defp parse_frac_arr(<<e, rest::binary>>, orig, start, len, arr_acc) when e in [?e, ?E] do
-    {val, after_val, next_pos} = parse_exp_sign(rest, orig, start, len + 1)
+  defp parse_frac_arr(<<e, rest::binary>>, _acc, _frac, orig, start, len, arr_acc)
+       when e in [?e, ?E] do
+    {val, after_val, next_pos} = NumberParser.parse_exp_sign(rest, orig, start, len + 1)
     parse_arr_rest(after_val, orig, next_pos, [val | arr_acc])
   end
 
-  defp parse_frac_arr(rest, orig, start, len, arr_acc) do
-    val = parse_float!(binary_part(orig, start, len))
+  defp parse_frac_arr(rest, acc, frac, orig, start, len, arr_acc) do
+    val =
+      if acc <= 9_007_199_254_740_992 and frac <= 22 do
+        acc / elem(@pow10, frac)
+      else
+        NumberParser.parse_float!(binary_part(orig, start, len))
+      end
+
     finish_arr_val(rest, orig, start + len, [val | arr_acc])
-  end
-
-  defp parse_zero_ret(<<?., d, rest::binary>>, orig, start, len) when d in ?0..?9,
-    do: parse_frac_ret(rest, orig, start, len + 2)
-
-  defp parse_zero_ret(<<e, rest::binary>>, orig, start, len) when e in [?e, ?E],
-    do: parse_int_exp(rest, orig, start, len, e)
-
-  defp parse_zero_ret(rest, _orig, start, len), do: {0, rest, start + len}
-
-  defp parse_pos_int_ret(<<d, rest::binary>>, acc, orig, start, len) when d in ?0..?9,
-    do: parse_pos_int_ret(rest, acc * 10 + (d - ?0), orig, start, len + 1)
-
-  defp parse_pos_int_ret(<<?., d, rest::binary>>, _acc, orig, start, len) when d in ?0..?9,
-    do: parse_frac_ret(rest, orig, start, len + 2)
-
-  defp parse_pos_int_ret(<<e, rest::binary>>, _acc, orig, start, len) when e in [?e, ?E],
-    do: parse_int_exp(rest, orig, start, len, e)
-
-  defp parse_pos_int_ret(rest, acc, _orig, start, len), do: {acc, rest, start + len}
-
-  defp parse_neg_int_ret(<<d, rest::binary>>, acc, orig, start, len) when d in ?0..?9,
-    do: parse_neg_int_ret(rest, acc * 10 + (d - ?0), orig, start, len + 1)
-
-  defp parse_neg_int_ret(<<?., d, rest::binary>>, _acc, orig, start, len) when d in ?0..?9,
-    do: parse_frac_ret(rest, orig, start, len + 2)
-
-  defp parse_neg_int_ret(<<e, rest::binary>>, _acc, orig, start, len) when e in [?e, ?E],
-    do: parse_int_exp(rest, orig, start, len, e)
-
-  defp parse_neg_int_ret(rest, acc, _orig, start, len), do: {-acc, rest, start + len}
-
-  defp parse_frac_ret(<<d, rest::binary>>, orig, start, len) when d in ?0..?9,
-    do: parse_frac_ret(rest, orig, start, len + 1)
-
-  defp parse_frac_ret(<<e, rest::binary>>, orig, start, len) when e in [?e, ?E],
-    do: parse_exp_sign(rest, orig, start, len + 1)
-
-  defp parse_frac_ret(rest, orig, start, len),
-    do: {parse_float!(binary_part(orig, start, len)), rest, start + len}
-
-  defp parse_exp_sign(<<s, d, rest::binary>>, orig, start, len)
-       when s in [?+, ?-] and d in ?0..?9,
-       do: parse_exp_digits(rest, orig, start, len + 2)
-
-  defp parse_exp_sign(<<d, rest::binary>>, orig, start, len) when d in ?0..?9,
-    do: parse_exp_digits(rest, orig, start, len + 1)
-
-  defp parse_exp_sign(<<>>, _orig, _start, _len), do: throw(:unexpected_end_of_buffer)
-
-  defp parse_exp_sign(<<s>>, _orig, _start, _len) when s in [?+, ?-],
-    do: throw(:unexpected_end_of_buffer)
-
-  defp parse_exp_sign(other, _orig, _start, _len), do: throw({:unexpected_token, other})
-
-  defp parse_exp_digits(<<d, rest::binary>>, orig, start, len) when d in ?0..?9,
-    do: parse_exp_digits(rest, orig, start, len + 1)
-
-  defp parse_exp_digits(rest, orig, start, len),
-    do: {parse_float!(binary_part(orig, start, len)), rest, start + len}
-
-  defp parse_int_exp(<<s, d, rest::binary>>, orig, start, int_len, e)
-       when s in [?+, ?-] and d in ?0..?9,
-       do: parse_int_exp_digits(rest, orig, start, int_len, 2, e)
-
-  defp parse_int_exp(<<d, rest::binary>>, orig, start, int_len, e) when d in ?0..?9,
-    do: parse_int_exp_digits(rest, orig, start, int_len, 1, e)
-
-  defp parse_int_exp(<<>>, _orig, _start, _int_len, _e), do: throw(:unexpected_end_of_buffer)
-
-  defp parse_int_exp(<<s>>, _orig, _start, _int_len, _e) when s in [?+, ?-],
-    do: throw(:unexpected_end_of_buffer)
-
-  defp parse_int_exp(other, _orig, _start, _int_len, _e), do: throw({:unexpected_token, other})
-
-  defp parse_int_exp_digits(<<d, rest::binary>>, orig, start, int_len, exp_len, e)
-       when d in ?0..?9,
-       do: parse_int_exp_digits(rest, orig, start, int_len, exp_len + 1, e)
-
-  defp parse_int_exp_digits(rest, orig, start, int_len, exp_len, e) do
-    int_part = binary_part(orig, start, int_len)
-    exp_part = binary_part(orig, start + int_len + 1, exp_len)
-    total_len = int_len + 1 + exp_len
-    raw_token = binary_part(orig, start, total_len)
-    val = parse_float!(<<int_part::binary, ?., ?0, e, exp_part::binary>>, raw_token)
-    {val, rest, start + total_len}
-  end
-
-  defp parse_float!(num_bin) do
-    :erlang.binary_to_float(num_bin)
-  rescue
-    ArgumentError -> throw({:unexpected_token, num_bin})
-  end
-
-  defp parse_float!(num_bin, raw_token) do
-    :erlang.binary_to_float(num_bin)
-  rescue
-    ArgumentError -> throw({:unexpected_token, raw_token})
   end
 end

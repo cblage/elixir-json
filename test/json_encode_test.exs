@@ -184,4 +184,27 @@ defmodule JSONEncodeTest do
       assert ElixirJSON.encode(input) == {:error, :invalid_utf8}
     end
   end
+
+  test "encodes inline leaf values inside maps, keyword lists, and arrays" do
+    term = %{
+      "empty" => "",
+      "escaped" => "a\"b\\c\nd",
+      "int" => 42,
+      "float" => 1.5,
+      "nil" => nil,
+      "true" => true,
+      "false" => false,
+      "arr" => ["", "x\ny", 1, 2.5, nil, true, false]
+    }
+
+    assert ElixirJSON.decode!(ElixirJSON.encode!(term)) == term
+
+    kw = [empty: "", str: "a\"b", int: 7, flt: 0.25, n: nil, t: true, f: false]
+
+    assert ElixirJSON.encode!(kw) ==
+             ~s({"empty":"","str":"a\\"b","int":7,"flt":0.25,"n":null,"t":true,"f":false})
+
+    assert ElixirJSON.encode(%{"ok" => <<0xFF>>}) == {:error, :invalid_utf8}
+    assert ElixirJSON.encode(["ok", <<0xFF>>]) == {:error, :invalid_utf8}
+  end
 end
