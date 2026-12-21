@@ -1,6 +1,8 @@
 defmodule ExJSON.FuzzParityTest do
   use ExUnit.Case, async: true
 
+  alias ExJSON.TestSupport.ReferenceJSON
+
   @seed {42, 1337, 9001}
 
   @string_alphabet [
@@ -82,9 +84,9 @@ defmodule ExJSON.FuzzParityTest do
         assert IO.iodata_to_binary(iodata) == encoded
 
         decoded = ExJSON.decode!(encoded)
-        std_decoded = JSON.decode!(encoded)
+        ref_decoded = ReferenceJSON.decode!(encoded)
         assert decoded == term
-        assert decoded == std_decoded
+        assert decoded == ref_decoded
         assert ExJSON.decode!(String.to_charlist(encoded)) == term
 
         if rem(idx, 5) == 0 do
@@ -142,7 +144,7 @@ defmodule ExJSON.FuzzParityTest do
             end
 
             for doc <- @rich_documents do
-              assert ExJSON.decode!(doc) == JSON.decode!(doc)
+              assert ExJSON.decode!(doc) == ReferenceJSON.decode!(doc)
             end
 
             assert {:error, _} = ExJSON.decode(<<"{\"w\":", 0xFF, "}">>)
@@ -159,16 +161,16 @@ defmodule ExJSON.FuzzParityTest do
   end
 
   defp assert_decode_parity(input) do
-    case {ExJSON.decode(input), JSON.decode(input)} do
-      {{:ok, val}, {:ok, std_val}} ->
-        assert val == std_val
+    case {ExJSON.decode(input), ReferenceJSON.decode(input)} do
+      {{:ok, val}, {:ok, ref_val}} ->
+        assert val == ref_val
 
       {{:error, _}, {:error, _}} ->
         assert_raise_decoder_error(input)
 
-      {ex_res, std_res} ->
+      {ex_res, ref_res} ->
         flunk(
-          "parity mismatch for #{inspect(input)}: ExJSON=#{inspect(ex_res)}, JSON=#{inspect(std_res)}"
+          "parity mismatch for #{inspect(input)}: ExJSON=#{inspect(ex_res)}, reference=#{inspect(ref_res)}"
         )
     end
   end

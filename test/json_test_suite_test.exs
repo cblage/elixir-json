@@ -1,6 +1,8 @@
 defmodule ExJSON.JSONTestSuiteTest do
   use ExUnit.Case, async: true
 
+  alias ExJSON.TestSupport.ReferenceJSON
+
   @fixture_dir Path.expand("fixtures/json_test_suite", __DIR__)
 
   @y_files @fixture_dir |> Path.join("y_*.json") |> Path.wildcard() |> Enum.sort()
@@ -28,7 +30,7 @@ defmodule ExJSON.JSONTestSuiteTest do
               assert val == %{"a" => "c"}
             else
               assert val == Jason.decode!(data), "#{name}: Jason parity mismatch"
-              assert val == JSON.decode!(data), "#{name}: stdlib JSON parity mismatch"
+              assert val == ReferenceJSON.decode!(data), "#{name}: reference JSON parity mismatch"
             end
 
           {:error, reason} ->

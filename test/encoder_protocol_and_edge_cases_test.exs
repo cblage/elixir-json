@@ -8,6 +8,7 @@ defmodule ExJSON.EncoderProtocolAndEdgeCasesTest do
   alias ExJSON.EncoderTestSupport.CustomUnexpected
   alias ExJSON.EncoderTestSupport.CustomValid
   alias ExJSON.EncoderTestSupport.PlainStruct
+  alias ExJSON.TestSupport.ReferenceJSON
 
   describe "ExJSON.Encoder protocol typeof/1 and direct encode/1" do
     test "returns JSON type atoms for all built-in and fallback types" do
@@ -226,7 +227,7 @@ defmodule ExJSON.EncoderProtocolAndEdgeCasesTest do
         trigger = Enum.at(triggers, rem(len + offset, length(triggers)))
         str = String.duplicate("a", offset) <> trigger <> String.duplicate("b", len - 1 - offset)
 
-        expected = JSON.encode!(str)
+        expected = ReferenceJSON.encode!(str)
         assert ExJSON.encode!(str) == expected
         assert IO.iodata_to_binary(ExJSON.encode_to_iodata!(str)) == expected
         assert ExJSON.decode!(expected) == str
@@ -238,7 +239,7 @@ defmodule ExJSON.EncoderProtocolAndEdgeCasesTest do
 
       for byte <- 0x00..0x1F do
         for s <- [<<byte>>, <<byte, byte>>, "pre" <> <<byte>> <> long_tail] do
-          expected = JSON.encode!(s)
+          expected = ReferenceJSON.encode!(s)
           assert ExJSON.encode!(s) == expected
           assert IO.iodata_to_binary(ExJSON.encode_to_iodata!(s)) == expected
           assert ExJSON.decode!(expected) == s
@@ -246,7 +247,7 @@ defmodule ExJSON.EncoderProtocolAndEdgeCasesTest do
       end
 
       double_nl = "a\n\nb\n\n\nc" <> long_tail
-      assert ExJSON.encode!(double_nl) == JSON.encode!(double_nl)
+      assert ExJSON.encode!(double_nl) == ReferenceJSON.encode!(double_nl)
       assert ExJSON.decode!(ExJSON.encode!(double_nl)) == double_nl
     end
 

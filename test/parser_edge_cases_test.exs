@@ -2,6 +2,7 @@ defmodule ExJSON.ParserEdgeCasesTest do
   use ExUnit.Case, async: true
 
   alias ExJSON.Parser
+  alias ExJSON.TestSupport.ReferenceJSON
 
   describe "pretty-printed object and array whitespace" do
     test "decodes objects across all indent, colon, and separator whitespace variants" do
@@ -37,7 +38,7 @@ defmodule ExJSON.ParserEdgeCasesTest do
 
       for {json, expected} <- cases do
         assert {:ok, ^expected} = ExJSON.decode(json)
-        assert ExJSON.decode!(json) == JSON.decode!(json)
+        assert ExJSON.decode!(json) == ReferenceJSON.decode!(json)
       end
     end
 
@@ -54,7 +55,7 @@ defmodule ExJSON.ParserEdgeCasesTest do
 
       for {json, expected} <- cases do
         assert {:ok, ^expected} = ExJSON.decode(json)
-        assert ExJSON.decode!(json) == JSON.decode!(json)
+        assert ExJSON.decode!(json) == ReferenceJSON.decode!(json)
       end
     end
 
@@ -130,7 +131,7 @@ defmodule ExJSON.ParserEdgeCasesTest do
       ]
 
       for lit <- literals do
-        expected = JSON.decode!(lit)
+        expected = ReferenceJSON.decode!(lit)
         assert ExJSON.decode!(lit) == expected
         assert ExJSON.decode!("{\"v\":#{lit}}") == %{"v" => expected}
         assert ExJSON.decode!("[#{lit}]") == [expected]
@@ -239,7 +240,7 @@ defmodule ExJSON.ParserEdgeCasesTest do
 
       for {json, expected} <- cases do
         assert {:ok, ^expected} = ExJSON.decode(json)
-        assert ExJSON.decode!(json) == JSON.decode!(json)
+        assert ExJSON.decode!(json) == ReferenceJSON.decode!(json)
       end
 
       assert {:error, {:unexpected_token, _}} =
@@ -328,7 +329,7 @@ defmodule ExJSON.ParserEdgeCasesTest do
 
       for {json, expected} <- cases do
         assert {:ok, ^expected} = ExJSON.decode(json)
-        assert ExJSON.decode!(json) == JSON.decode!(json)
+        assert ExJSON.decode!(json) == ReferenceJSON.decode!(json)
         assert {:ok, %{"k" => ^expected}} = ExJSON.decode("{\"k\":#{json}}")
         assert {:ok, %{^expected => 1}} = ExJSON.decode("{#{json}:1}")
         assert {:ok, [^expected]} = ExJSON.decode("[#{json}]")
@@ -344,7 +345,7 @@ defmodule ExJSON.ParserEdgeCasesTest do
 
       encoded = ExJSON.encode!(nested)
       assert ExJSON.decode!(encoded) == nested
-      assert JSON.decode!(encoded) == nested
+      assert ReferenceJSON.decode!(encoded) == nested
     end
   end
 end
