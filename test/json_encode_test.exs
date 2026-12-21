@@ -289,4 +289,59 @@ defmodule JSONEncodeTest do
       end
     end
   end
+
+  test "small-integer lookup boundaries match across top-level, arrays, maps, and keyword lists" do
+    ints = [-1, 0, 1, 42, 255, 256, 1000]
+
+    for n <- ints do
+      expected = Integer.to_string(n)
+      assert ElixirJSON.encode!(n) == expected
+      assert IO.iodata_to_binary(ElixirJSON.encode_to_iodata!(n)) == expected
+      assert ElixirJSON.encode!([n, n]) == "[#{expected},#{expected}]"
+
+      assert IO.iodata_to_binary(ElixirJSON.encode_to_iodata!([n, n])) ==
+               "[#{expected},#{expected}]"
+
+      assert ElixirJSON.encode!(%{"n" => n}) == ~s({"n":#{expected}})
+
+      assert IO.iodata_to_binary(ElixirJSON.encode_to_iodata!(%{"n" => n})) ==
+               ~s({"n":#{expected}})
+
+      assert ElixirJSON.encode!(n: n) == ~s({"n":#{expected}})
+    end
+  end
+
+  test "large-string SWAR escaping handles newline coalescing, 7/14/28-byte spans, and UTF-8 tails" do
+    cases = [
+      "\n" <> String.duplicate("a", 80),
+      "\n\n" <> String.duplicate("b", 80),
+      "\n\n\n" <> String.duplicate("c", 80),
+      "prefix\n\n" <> String.duplicate("d", 70) <> "\n\n",
+      "p\n" <>
+        String.duplicate("x", 7) <>
+        "\n\n" <>
+        String.duplicate("y", 14) <>
+        "\n\n\n" <>
+        String.duplicate("z", 28) <>
+        "\"" <>
+        String.duplicate("w", 29) <>
+        "\\" <> <<0x00, 0x1F>> <> String.duplicate("q", 56),
+      "\n" <> String.duplicate("a", 75) <> "héllo",
+      "\n" <> String.duplicate("a", 75) <> "héllo\n\nworld\n",
+      "é" <> String.duplicate("a", 75) <> "\n\n" <> String.duplicate("b", 40) <> "\n\n\n"
+    ]
+
+    for s <- cases do
+      encoded = ElixirJSON.encode!(s)
+      iodata = ElixirJSON.encode_to_iodata!(s)
+      assert IO.iodata_to_binary(iodata) == encoded
+      assert ElixirJSON.decode!(encoded) == s
+    end
+
+    for offset <- [0, 7, 14, 28, 70] do
+      bad = "\n" <> String.duplicate("a", offset) <> <<0xFF>> <> String.duplicate("b", 70)
+      assert ElixirJSON.encode(bad) == {:error, :invalid_utf8}
+      assert ElixirJSON.encode_to_iodata(bad) == {:error, :invalid_utf8}
+    end
+  end
 end

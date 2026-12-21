@@ -556,9 +556,21 @@ defmodule RFC7159ComplianceTest do
         ~S("\u0041\u0042\u0043\u0044"),
         ~S("\u0041\u0042\u0043\u0044\u0045"),
         "\"\\n" <> String.duplicate("x", 35) <> "\"",
+        "\"\\n\\n" <>
+          String.duplicate("a", 7) <>
+          "\\n\\n" <>
+          String.duplicate("b", 14) <>
+          "\\n\\n\\n" <>
+          String.duplicate("c", 28) <>
+          "\\n\\n" <>
+          String.duplicate("d", 57) <>
+          "\\n\\n\"",
+        "\"é" <> String.duplicate("a", 45) <> "\"",
+        "\"\\né" <> String.duplicate("a", 45) <> "\\n\\n" <> String.duplicate("b", 30) <> "\"",
         "[]",
-        "[\n  \"a\",\n  \"b\\nc\",\n  12345678901234567890,\n  0.12345678901234567890\n]",
+        "[\n  \"a\",\n  \"b\\nc\",\n  \"éx\",\n  12345678901234567890,\n  0.12345678901234567890\n]",
         "{}",
+        "{\"a\":1,\"b\": 2,\"c\": null,\"d\":1.5,\"e\":1e5,\"f\":12345678901234567890,\"é\":3,\"k\\n1\":\"v\\n\\n2\"}",
         "{\n    \"k\\u0041\": \"v\\n1\", \n    \"n\": 12345678901234567890,\n  \"f\": 9007199254740993.5\n  }"
       ]
 
@@ -566,6 +578,9 @@ defmodule RFC7159ComplianceTest do
         expected = ElixirJSON.decode!(doc)
         assert Parser.parse(doc <> <<0xFF>>) == {:ok, expected, <<0xFF>>}
       end
+
+      assert {:error, {:unexpected_token, _}} = ElixirJSON.decode(~s({"a": nullx}))
+      assert {:error, {:unexpected_token, _}} = ElixirJSON.decode(~s({"a":1x}))
 
       assert Parser.parse("\"πΩ🚀\"" <> <<0xFF>>) == {:ok, "πΩ🚀", <<0xFF>>}
 

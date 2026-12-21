@@ -585,7 +585,7 @@ defmodule ElixirJSON.Parser do
 
   defp scan_str_key_tail(<<c, _::binary>> = bin, orig, start, len, acc, count) when c >= 0x80 do
     {key, after_key, next_pos} = StringParser.scan_utf8(bin, orig, start, len)
-    parse_colon(after_key, orig, next_pos, key, acc, count)
+    finish_key(after_key, orig, next_pos, key, acc, count)
   end
 
   defp scan_str_key_tail(<<?", rest::binary>>, orig, start, len, acc, count),
@@ -593,7 +593,7 @@ defmodule ElixirJSON.Parser do
 
   defp scan_str_key_tail(<<?\\, rest::binary>>, orig, start, len, acc, count) do
     {key, after_key, next_pos} = StringParser.scan_escaped(rest, orig, start, len)
-    parse_colon(after_key, orig, next_pos, key, acc, count)
+    finish_key(after_key, orig, next_pos, key, acc, count)
   end
 
   defp scan_str_key_tail(<<>>, _orig, _start, _len, _acc, _count),
@@ -607,6 +607,15 @@ defmodule ElixirJSON.Parser do
 
   defp finish_key(<<?:, ?\s, ?", rest::binary>>, orig, pos, key, acc, count),
     do: scan_str_obj(rest, orig, pos + 3, 0, key, acc, count)
+
+  defp finish_key(<<?:, d, rest::binary>>, orig, pos, key, acc, count) when d in ?1..?9,
+    do: parse_pos_int_obj(rest, d - ?0, orig, pos + 1, 1, key, acc, count)
+
+  defp finish_key(<<?:, ?\s, d, rest::binary>>, orig, pos, key, acc, count) when d in ?1..?9,
+    do: parse_pos_int_obj(rest, d - ?0, orig, pos + 2, 1, key, acc, count)
+
+  defp finish_key(<<": null", rest::binary>>, orig, pos, key, acc, count),
+    do: finish_obj_val(rest, orig, pos + 6, [{key, nil} | acc], count + 1)
 
   defp finish_key(<<?:, ?\s, rest::binary>>, orig, pos, key, acc, count),
     do: parse_obj_val(rest, orig, pos + 2, key, acc, count)
@@ -717,7 +726,7 @@ defmodule ElixirJSON.Parser do
 
   defp scan_str_obj_tail(<<?\\, rest::binary>>, orig, start, len, key, acc, count) do
     {val, after_val, next_pos} = StringParser.scan_escaped(rest, orig, start, len)
-    parse_obj_rest(after_val, orig, next_pos, [{key, val} | acc], count + 1)
+    finish_obj_val(after_val, orig, next_pos, [{key, val} | acc], count + 1)
   end
 
   defp scan_str_obj_tail(<<>>, _orig, _start, _len, _key, _acc, _count),
@@ -817,7 +826,7 @@ defmodule ElixirJSON.Parser do
 
   defp scan_str_arr_tail(<<c, _::binary>> = bin, orig, start, len, acc) when c >= 0x80 do
     {val, after_val, next_pos} = StringParser.scan_utf8(bin, orig, start, len)
-    parse_arr_rest(after_val, orig, next_pos, [val | acc])
+    finish_arr_val(after_val, orig, next_pos, [val | acc])
   end
 
   defp scan_str_arr_tail(<<?", rest::binary>>, orig, start, len, acc),
@@ -825,7 +834,7 @@ defmodule ElixirJSON.Parser do
 
   defp scan_str_arr_tail(<<?\\, rest::binary>>, orig, start, len, acc) do
     {val, after_val, next_pos} = StringParser.scan_escaped(rest, orig, start, len)
-    parse_arr_rest(after_val, orig, next_pos, [val | acc])
+    finish_arr_val(after_val, orig, next_pos, [val | acc])
   end
 
   defp scan_str_arr_tail(<<>>, _orig, _start, _len, _acc), do: throw(:unexpected_end_of_buffer)
@@ -908,15 +917,13 @@ defmodule ElixirJSON.Parser do
 
   defp parse_frac_obj(<<d, rest::binary>>, _acc, _frac, orig, pos, key, obj_acc, count)
        when d in ?0..?9 do
-    start = find_num_start(orig, pos - 1)
-    {val, after_val, next_pos} = NumberParser.parse_frac(rest, orig, start, pos - start + 1)
+    {val, after_val, next_pos} = NumberParser.parse_frac_from(rest, orig, pos)
     finish_obj_val(after_val, orig, next_pos, [{key, val} | obj_acc], count + 1)
   end
 
   defp parse_frac_obj(<<e, rest::binary>>, _acc, _frac, orig, pos, key, obj_acc, count)
        when e in [?e, ?E] do
-    start = find_num_start(orig, pos - 1)
-    {val, after_val, next_pos} = NumberParser.parse_exp_sign(rest, orig, start, pos - start + 1)
+    {val, after_val, next_pos} = NumberParser.parse_exp_from(rest, orig, pos)
     parse_obj_rest(after_val, orig, next_pos, [{key, val} | obj_acc], count + 1)
   end
 
@@ -925,19 +932,11 @@ defmodule ElixirJSON.Parser do
       if acc <= 9_007_199_254_740_992 do
         acc / elem(@pow10, frac)
       else
-        start = find_num_start(orig, pos - 1)
-        NumberParser.parse_float!(binary_part(orig, start, pos - start))
+        NumberParser.parse_float_from!(orig, pos)
       end
 
     finish_obj_val(rest, orig, pos, [{key, val} | obj_acc], count + 1)
   end
-
-  defp find_num_start(orig, idx) when idx > 0 do
-    prev = :binary.at(orig, idx - 1)
-    if (prev >= ?0 and prev <= ?9) or prev == ?., do: find_num_start(orig, idx - 1), else: idx
-  end
-
-  defp find_num_start(_orig, idx), do: idx
 
   defp parse_pos_int_arr(<<d, rest::binary>>, acc, orig, start, len, arr_acc)
        when d in ?0..?9 and len < 18,

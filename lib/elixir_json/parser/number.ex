@@ -182,6 +182,31 @@ defmodule ElixirJSON.Parser.Number do
     ArgumentError -> throw({:unexpected_token, raw_token})
   end
 
+  @doc false
+  def parse_frac_from(rest, orig, pos) do
+    start = find_num_start(orig, pos - 1)
+    parse_frac(rest, orig, start, pos - start + 1)
+  end
+
+  @doc false
+  def parse_exp_from(rest, orig, pos) do
+    start = find_num_start(orig, pos - 1)
+    parse_exp_sign(rest, orig, start, pos - start + 1)
+  end
+
+  @doc false
+  def parse_float_from!(orig, pos) do
+    start = find_num_start(orig, pos - 1)
+    parse_float!(binary_part(orig, start, pos - start))
+  end
+
+  defp find_num_start(orig, idx) when idx > 0 do
+    prev = :binary.at(orig, idx - 1)
+    if (prev >= ?0 and prev <= ?9) or prev == ?., do: find_num_start(orig, idx - 1), else: idx
+  end
+
+  defp find_num_start(_orig, idx), do: idx
+
   defp run_number(fun) do
     {val, rest, _pos} = fun.()
     {:ok, val, rest}

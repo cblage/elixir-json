@@ -12,6 +12,9 @@ defmodule ElixirJSON.Parser.String do
   @add60_7 0x60606060606060
   @quot7 0x22222222222222
   @bslh7 0x5C5C5C5C5C5C5C
+  @sl_shift 29
+  @sl_mask 0x1FFFFFFF
+  @sl_limit 0x20000000
 
   @hex_lut (for c <- ?0..?f do
               cond do
@@ -70,9 +73,15 @@ defmodule ElixirJSON.Parser.String do
     scan_esc_bs(rest, orig, start, len, <<>>, false)
   end
 
+  # Unrolled 14/28-byte SWAR loops pack {start, len} into one fixnum (29 bits each, < 512 MiB)
+  # so the 4-argument inner loops keep their match context and SWAR words in JIT X registers.
   defp scan_utf8_chunk(<<w::56, rest::binary>> = bin, orig, start, len, utf8_from) do
     if swar_utf8_safe7(w) == @high7 do
-      scan_utf8_chunk14(rest, orig, start, len + 7, utf8_from)
+      if byte_size(orig) < @sl_limit do
+        scan_utf8_chunk14(rest, orig, start <<< @sl_shift ||| len + 7, utf8_from)
+      else
+        scan_utf8_chunk7(rest, orig, start, len + 7, utf8_from)
+      end
     else
       scan_utf8_tail(bin, orig, start, len, utf8_from)
     end
@@ -81,16 +90,16 @@ defmodule ElixirJSON.Parser.String do
   defp scan_utf8_chunk(bin, orig, start, len, utf8_from),
     do: scan_utf8_tail(bin, orig, start, len, utf8_from)
 
-  defp scan_utf8_chunk14(<<w1::56, w2::56, rest::binary>> = bin, orig, start, len, utf8_from) do
+  defp scan_utf8_chunk14(<<w1::56, w2::56, rest::binary>> = bin, orig, sl, utf8_from) do
     if (swar_utf8_safe7(w1) &&& swar_utf8_safe7(w2)) == @high7 do
-      scan_utf8_chunk14(rest, orig, start, len + 14, utf8_from)
+      scan_utf8_chunk14(rest, orig, sl + 14, utf8_from)
     else
-      scan_utf8_chunk7(bin, orig, start, len, utf8_from)
+      scan_utf8_chunk7(bin, orig, sl >>> @sl_shift, sl &&& @sl_mask, utf8_from)
     end
   end
 
-  defp scan_utf8_chunk14(bin, orig, start, len, utf8_from),
-    do: scan_utf8_chunk7(bin, orig, start, len, utf8_from)
+  defp scan_utf8_chunk14(bin, orig, sl, utf8_from),
+    do: scan_utf8_chunk7(bin, orig, sl >>> @sl_shift, sl &&& @sl_mask, utf8_from)
 
   defp scan_utf8_chunk7(<<w::56, rest::binary>> = bin, orig, start, len, utf8_from) do
     if swar_utf8_safe7(w) == @high7 do
@@ -161,6 +170,17 @@ defmodule ElixirJSON.Parser.String do
       true ->
         throw({:unexpected_token, <<a, b, c, d, rest::binary>>})
     end
+  end
+
+  defp scan_esc_bs(<<?n, ?\\, ?n, rest::binary>>, orig, start, len, acc, utf8?) do
+    acc2 =
+      if len == 0 do
+        <<acc::binary, ?\n, ?\n>>
+      else
+        <<acc::binary, binary_part(orig, start, len)::binary, ?\n, ?\n>>
+      end
+
+    scan_esc_scan(rest, orig, start + len + 4, 0, acc2, utf8?)
   end
 
   defp scan_esc_bs(<<?n, rest::binary>>, orig, start, len, acc, utf8?),
@@ -347,7 +367,7 @@ defmodule ElixirJSON.Parser.String do
   end
 
   @compile {:inline,
-            append_prefix: 4, append_prefix_byte: 5, swar_utf8_safe7: 1, swar_ascii_safe7: 1}
+            append_prefix: 4, append_prefix_byte: 5, swar_utf8_safe7: 1, swar_ascii_mask7: 1}
   defp append_prefix(acc, _orig, _start, 0), do: acc
 
   defp append_prefix(acc, orig, start, len),
@@ -365,8 +385,8 @@ defmodule ElixirJSON.Parser.String do
       @high7
   end
 
-  defp swar_ascii_safe7(w) do
-    w + @add60_7 &&& bxor(w, @quot7) + @low7 &&& bxor(w, @bslh7) + @low7 &&& @high7
+  defp swar_ascii_mask7(w) do
+    w + @add60_7 &&& bxor(w, @quot7) + @low7 &&& bxor(w, @bslh7) + @low7
   end
 
   defp scan_esc_low_surr(<<?\\, ?u, e, f, g, h, rest::binary>>, orig, pos, acc, high, utf8?) do
@@ -496,8 +516,12 @@ defmodule ElixirJSON.Parser.String do
 
   defp scan_esc_ascii(<<w::56, rest::binary>> = bin, orig, start, len, acc) do
     if (w &&& @high7) == 0 do
-      if swar_ascii_safe7(w) == @high7 do
-        scan_esc_ascii14(rest, orig, start, len + 7, acc)
+      if (swar_ascii_mask7(w) &&& @high7) == @high7 do
+        if byte_size(orig) < @sl_limit do
+          scan_esc_ascii14(rest, orig, start <<< @sl_shift ||| len + 7, acc)
+        else
+          scan_esc_ascii7(rest, orig, start, len + 7, acc)
+        end
       else
         scan_esc_ascii_tail(bin, orig, start, len, acc)
       end
@@ -509,23 +533,46 @@ defmodule ElixirJSON.Parser.String do
   defp scan_esc_ascii(bin, orig, start, len, acc),
     do: scan_esc_ascii_tail(bin, orig, start, len, acc)
 
-  defp scan_esc_ascii14(<<w1::56, w2::56, rest::binary>> = bin, orig, start, len, acc) do
+  defp scan_esc_ascii14(<<w1::56, w2::56, rest::binary>> = bin, orig, sl, acc) do
     if ((w1 ||| w2) &&& @high7) == 0 and
-         (w1 + @add60_7 &&& bxor(w1, @quot7) + @low7 &&& bxor(w1, @bslh7) + @low7 &&&
-            (w2 + @add60_7 &&& bxor(w2, @quot7) + @low7 &&& bxor(w2, @bslh7) + @low7) &&&
-            @high7) == @high7 do
-      scan_esc_ascii14(rest, orig, start, len + 14, acc)
+         (swar_ascii_mask7(w1) &&& swar_ascii_mask7(w2) &&& @high7) == @high7 do
+      scan_esc_ascii28(rest, orig, sl + 14, acc)
     else
-      scan_esc_ascii7(bin, orig, start, len, acc)
+      scan_esc_ascii7(bin, orig, sl >>> @sl_shift, sl &&& @sl_mask, acc)
     end
   end
 
-  defp scan_esc_ascii14(bin, orig, start, len, acc),
-    do: scan_esc_ascii7(bin, orig, start, len, acc)
+  defp scan_esc_ascii14(bin, orig, sl, acc),
+    do: scan_esc_ascii7(bin, orig, sl >>> @sl_shift, sl &&& @sl_mask, acc)
+
+  defp scan_esc_ascii28(<<w1::56, w2::56, w3::56, w4::56, rest::binary>> = bin, orig, sl, acc) do
+    if ((w1 ||| w2 ||| w3 ||| w4) &&& @high7) == 0 and
+         (swar_ascii_mask7(w1) &&& swar_ascii_mask7(w2) &&&
+            swar_ascii_mask7(w3) &&& swar_ascii_mask7(w4) &&& @high7) == @high7 do
+      scan_esc_ascii28(rest, orig, sl + 28, acc)
+    else
+      scan_esc_ascii14_once(bin, orig, sl, acc)
+    end
+  end
+
+  defp scan_esc_ascii28(bin, orig, sl, acc),
+    do: scan_esc_ascii14_once(bin, orig, sl, acc)
+
+  defp scan_esc_ascii14_once(<<w1::56, w2::56, rest::binary>> = bin, orig, sl, acc) do
+    if ((w1 ||| w2) &&& @high7) == 0 and
+         (swar_ascii_mask7(w1) &&& swar_ascii_mask7(w2) &&& @high7) == @high7 do
+      scan_esc_ascii7(rest, orig, sl >>> @sl_shift, (sl &&& @sl_mask) + 14, acc)
+    else
+      scan_esc_ascii7(bin, orig, sl >>> @sl_shift, sl &&& @sl_mask, acc)
+    end
+  end
+
+  defp scan_esc_ascii14_once(bin, orig, sl, acc),
+    do: scan_esc_ascii7(bin, orig, sl >>> @sl_shift, sl &&& @sl_mask, acc)
 
   defp scan_esc_ascii7(<<w::56, rest::binary>> = bin, orig, start, len, acc) do
     if (w &&& @high7) == 0 do
-      if swar_ascii_safe7(w) == @high7 do
+      if (swar_ascii_mask7(w) &&& @high7) == @high7 do
         scan_esc_ascii7(rest, orig, start, len + 7, acc)
       else
         scan_esc_ascii_tail(bin, orig, start, len, acc)
@@ -559,7 +606,11 @@ defmodule ElixirJSON.Parser.String do
 
   defp scan_esc_utf8(<<w::56, rest::binary>> = bin, orig, start, len, acc) do
     if swar_utf8_safe7(w) == @high7 do
-      scan_esc_utf8_14(rest, orig, start, len + 7, acc)
+      if byte_size(orig) < @sl_limit do
+        scan_esc_utf8_14(rest, orig, start <<< @sl_shift ||| len + 7, acc)
+      else
+        scan_esc_utf8_7(rest, orig, start, len + 7, acc)
+      end
     else
       scan_esc_utf8_tail(bin, orig, start, len, acc)
     end
@@ -568,16 +619,16 @@ defmodule ElixirJSON.Parser.String do
   defp scan_esc_utf8(bin, orig, start, len, acc),
     do: scan_esc_utf8_tail(bin, orig, start, len, acc)
 
-  defp scan_esc_utf8_14(<<w1::56, w2::56, rest::binary>> = bin, orig, start, len, acc) do
+  defp scan_esc_utf8_14(<<w1::56, w2::56, rest::binary>> = bin, orig, sl, acc) do
     if (swar_utf8_safe7(w1) &&& swar_utf8_safe7(w2)) == @high7 do
-      scan_esc_utf8_14(rest, orig, start, len + 14, acc)
+      scan_esc_utf8_14(rest, orig, sl + 14, acc)
     else
-      scan_esc_utf8_7(bin, orig, start, len, acc)
+      scan_esc_utf8_7(bin, orig, sl >>> @sl_shift, sl &&& @sl_mask, acc)
     end
   end
 
-  defp scan_esc_utf8_14(bin, orig, start, len, acc),
-    do: scan_esc_utf8_7(bin, orig, start, len, acc)
+  defp scan_esc_utf8_14(bin, orig, sl, acc),
+    do: scan_esc_utf8_7(bin, orig, sl >>> @sl_shift, sl &&& @sl_mask, acc)
 
   defp scan_esc_utf8_7(<<w::56, rest::binary>> = bin, orig, start, len, acc) do
     if swar_utf8_safe7(w) == @high7 do

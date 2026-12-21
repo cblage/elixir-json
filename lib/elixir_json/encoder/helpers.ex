@@ -12,12 +12,18 @@ defmodule ElixirJSON.Encoder.Helpers do
   @escape_patterns Enum.map([?", ?\\ | Enum.to_list(0..31)], &<<&1>>)
   @check_patterns Enum.map([?", ?\\] ++ Enum.to_list(0..31) ++ Enum.to_list(128..255), &<<&1>>)
 
-  # Borrow-free 56-bit SWAR constants and space-padding masks for 0..7-byte binaries.
+  # Borrow-free 56-bit SWAR constants, space-padding masks, and 0..255 integer literal tables.
   @low7 0x7F7F7F7F7F7F7F
   @high7 0x80808080808080
   @add60_7 0x60606060606060
   @quot7 0x22222222222222
   @bslh7 0x5C5C5C5C5C5C5C
+  @sl_shift 29
+  @sl_mask 0x1FFFFFFF
+  @sl_limit 0x20000000
+  @small_ints List.to_tuple(for i <- 0..255, do: Integer.to_string(i))
+  @small_kv_ints List.to_tuple(for i <- 0..255, do: "\":#{i}")
+  @small_arr_ints List.to_tuple(for i <- 0..255, do: ",#{i}")
   @m_pad {0x20202020202020, 0x20202020202000, 0x20202020200000, 0x20202020000000,
           0x20202000000000, 0x20200000000000, 0x20000000000000, 0}
 
@@ -148,6 +154,10 @@ defmodule ElixirJSON.Encoder.Helpers do
     [?", escape_inner(binary, cc), ?"]
   end
 
+  defp encode_iodata(number, _cc) when is_integer(number) and number >= 0 and number < 256 do
+    elem(@small_ints, number)
+  end
+
   defp encode_iodata(number, _cc) when is_integer(number) do
     Integer.to_string(number)
   end
@@ -176,6 +186,10 @@ defmodule ElixirJSON.Encoder.Helpers do
 
   defp encode_iodata([head | tail], cc) when is_binary(head) do
     ["[\"", escape_inner(head, cc), ?" | encode_array_rest(tail, cc)]
+  end
+
+  defp encode_iodata([head | tail], cc) when is_integer(head) and head >= 0 and head < 256 do
+    [?[, elem(@small_ints, head) | encode_array_rest(tail, cc)]
   end
 
   defp encode_iodata([head | tail], cc) when is_integer(head) do
@@ -252,6 +266,10 @@ defmodule ElixirJSON.Encoder.Helpers do
 
   defp encode_array_rest([head | tail], cc) when is_binary(head) do
     [",\"", escape_inner(head, cc), ?" | encode_array_rest(tail, cc)]
+  end
+
+  defp encode_array_rest([head | tail], cc) when is_integer(head) and head >= 0 and head < 256 do
+    [elem(@small_arr_ints, head) | encode_array_rest(tail, cc)]
   end
 
   defp encode_array_rest([head | tail], cc) when is_integer(head) do
@@ -353,6 +371,11 @@ defmodule ElixirJSON.Encoder.Helpers do
     [open, key_io, "\":\"", escape_inner(value, cc), ?" | tail]
   end
 
+  defp encode_val_tail(open, key_io, value, tail, _cc)
+       when is_integer(value) and value >= 0 and value < 256 do
+    [open, key_io, elem(@small_kv_ints, value) | tail]
+  end
+
   defp encode_val_tail(open, key_io, value, tail, _cc) when is_integer(value) do
     [open, key_io, "\":", Integer.to_string(value) | tail]
   end
@@ -405,11 +428,111 @@ defmodule ElixirJSON.Encoder.Helpers do
   defp escape_hit(binary, pos, cc) do
     byte = :binary.at(binary, pos)
 
-    if byte >= 128 or byte_size(binary) - pos >= 64 do
-      escape_bulk(binary, pos)
-    else
-      escape_ascii_hit(binary, pos, byte, cc)
+    cond do
+      byte >= 128 or byte_size(binary) >= @sl_limit ->
+        escape_bulk(binary, pos)
+
+      byte_size(binary) - pos >= 64 ->
+        <<_::binary-size(^pos), rest::binary>> = binary
+        tail_io = escape_swar_hit(rest, binary, pos, 0, byte)
+        if pos == 0, do: tail_io, else: [binary_part(binary, 0, pos) | tail_io]
+
+      true ->
+        escape_ascii_hit(binary, pos, byte, cc)
     end
+  end
+
+  # Single-pass SWAR escaping for large ASCII-escape tails (< 512 MiB); packs {start, len} into
+  # one fixnum so the 3-argument inner loops keep match-context reuse and SWAR words in X registers.
+  defp escape_swar_hit(<<?\n, ?\n, rest::binary>>, orig, start, len, _byte) do
+    if len == 0 do
+      ["\\n\\n" | escape_swar_28(rest, orig, (start + 2) <<< @sl_shift)]
+    else
+      [
+        binary_part(orig, start, len),
+        "\\n\\n"
+        | escape_swar_28(rest, orig, (start + len + 2) <<< @sl_shift)
+      ]
+    end
+  end
+
+  defp escape_swar_hit(<<_b, rest::binary>>, orig, start, len, byte) do
+    esc = escape_byte(byte)
+
+    if len == 0 do
+      [esc | escape_swar_28(rest, orig, (start + 1) <<< @sl_shift)]
+    else
+      [
+        binary_part(orig, start, len),
+        esc
+        | escape_swar_28(rest, orig, (start + len + 1) <<< @sl_shift)
+      ]
+    end
+  end
+
+  defp escape_swar_28(<<w1::56, w2::56, w3::56, w4::56, rest::binary>> = bin, orig, sl) do
+    if ((w1 ||| w2 ||| w3 ||| w4) &&& @high7) == 0 and
+         (swar_ascii_mask7(w1) &&& swar_ascii_mask7(w2) &&&
+            swar_ascii_mask7(w3) &&& swar_ascii_mask7(w4) &&& @high7) == @high7 do
+      escape_swar_28(rest, orig, sl + 28)
+    else
+      escape_swar_14(bin, orig, sl)
+    end
+  end
+
+  defp escape_swar_28(bin, orig, sl), do: escape_swar_14(bin, orig, sl)
+
+  defp escape_swar_14(<<w1::56, w2::56, rest::binary>> = bin, orig, sl) do
+    if ((w1 ||| w2) &&& @high7) == 0 and
+         (swar_ascii_mask7(w1) &&& swar_ascii_mask7(w2) &&& @high7) == @high7 do
+      escape_swar_7(rest, orig, sl >>> @sl_shift, (sl &&& @sl_mask) + 14)
+    else
+      escape_swar_7(bin, orig, sl >>> @sl_shift, sl &&& @sl_mask)
+    end
+  end
+
+  defp escape_swar_14(bin, orig, sl),
+    do: escape_swar_7(bin, orig, sl >>> @sl_shift, sl &&& @sl_mask)
+
+  defp escape_swar_7(<<w::56, rest::binary>> = bin, orig, start, len) do
+    if (w &&& @high7) == 0 and (swar_ascii_mask7(w) &&& @high7) == @high7 do
+      escape_swar_7(rest, orig, start, len + 7)
+    else
+      escape_swar_tail(bin, orig, start, len)
+    end
+  end
+
+  defp escape_swar_7(bin, orig, start, len), do: escape_swar_tail(bin, orig, start, len)
+
+  defp escape_swar_tail(<<c, rest::binary>>, orig, start, len)
+       when c >= 0x20 and c < 0x80 and c != ?" and c != ?\\,
+       do: escape_swar_tail(rest, orig, start, len + 1)
+
+  defp escape_swar_tail(<<>>, orig, start, len) do
+    if len == 0, do: [], else: [binary_part(orig, start, len)]
+  end
+
+  defp escape_swar_tail(<<c, _::binary>> = bin, orig, start, len) when c < 0x80 do
+    escape_swar_hit(bin, orig, start, len, c)
+  end
+
+  defp escape_swar_tail(_bin, orig, start, len) do
+    pos = start + len
+    tail = binary_part(orig, pos, byte_size(orig) - pos)
+
+    case :unicode.characters_to_binary(tail) do
+      ^tail ->
+        rest_io = escape_bulk_matches(tail, tail, 0)
+        if len == 0, do: [rest_io], else: [binary_part(orig, start, len), rest_io]
+
+      _ ->
+        throw({:elixir_json_encode_error, :invalid_utf8})
+    end
+  end
+
+  @compile {:inline, swar_ascii_mask7: 1}
+  defp swar_ascii_mask7(w) do
+    w + @add60_7 &&& bxor(w, @quot7) + @low7 &&& bxor(w, @bslh7) + @low7
   end
 
   defp escape_bulk(binary, pos) do
@@ -436,18 +559,34 @@ defmodule ElixirJSON.Encoder.Helpers do
     if next_end == 0, do: acc, else: [binary_part(bin, 0, next_end) | acc]
   end
 
+  defp build_escaped_rev(bin, [{p2, 1}, {p1, 1} | rest] = list, next_end, acc)
+       when p1 + 1 == p2 do
+    b2 = :binary.at(bin, p2)
+
+    if b2 == ?\n and :binary.at(bin, p1) == ?\n do
+      build_escaped_rev(bin, rest, p1, prepend_esc(bin, "\\n\\n", p2 + 1, next_end, acc))
+    else
+      build_escaped_rev(
+        bin,
+        tl(list),
+        p2,
+        prepend_esc(bin, escape_byte(b2), p2 + 1, next_end, acc)
+      )
+    end
+  end
+
   defp build_escaped_rev(bin, [{pos, 1} | rest], next_end, acc) do
     esc = escape_byte(:binary.at(bin, pos))
-    after_pos = pos + 1
+    build_escaped_rev(bin, rest, pos, prepend_esc(bin, esc, pos + 1, next_end, acc))
+  end
 
-    acc2 =
-      if after_pos == next_end do
-        [esc | acc]
-      else
-        [esc, binary_part(bin, after_pos, next_end - after_pos) | acc]
-      end
+  @compile {:inline, prepend_esc: 5, escape_byte: 1}
+  defp prepend_esc(_bin, esc, after_pos, next_end, acc) when after_pos == next_end do
+    [esc | acc]
+  end
 
-    build_escaped_rev(bin, rest, pos, acc2)
+  defp prepend_esc(bin, esc, after_pos, next_end, acc) do
+    [esc, binary_part(bin, after_pos, next_end - after_pos) | acc]
   end
 
   defp escape_ascii_hit(<<_byte, rest::binary>>, 0, byte, cc) do
