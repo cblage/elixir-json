@@ -39,13 +39,12 @@ end
 
 inputs =
   for {name, slug} <- selected_inputs, into: %{} do
-    decoded =
+    raw =
       "data/#{slug}.json"
       |> Path.expand(__DIR__)
       |> File.read!()
-      |> Jason.decode!()
 
-    {name, decoded}
+    {name, raw}
   end
 
 parse_float = fn env, default ->
@@ -94,6 +93,12 @@ encode_jobs =
 Benchee.run(
   encode_jobs,
   inputs: inputs,
+  before_scenario: fn raw ->
+    decoded = Jason.decode!(raw)
+    :erlang.garbage_collect()
+    decoded
+  end,
+  after_scenario: fn _ -> :erlang.garbage_collect() end,
   parallel: parse_int.("BENCH_PARALLEL", 1),
   warmup: parse_float.("BENCH_WARMUP", 1.0),
   time: parse_float.("BENCH_TIME", 3.0),

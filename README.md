@@ -6,7 +6,7 @@
 [![Downloads](https://img.shields.io/hexpm/dt/json.svg?style=flat-square)](https://hex.pm/packages/json)
 
 `ExJSON` (Hex package `:json`) is a pure Elixir JSON encoder and decoder compliant with RFC 7159, ECMA-404, and the 318-file `nst/JSONTestSuite` parsing corpus.
-It supports Elixir 1.15+ (OTP 26 through 29), works as a drop-in `:json_library` for Phoenix and Ecto, and beats both Elixir's built-in `JSON` module and `Jason` on decode speed and structured encode memory.
+It supports Elixir 1.15+ (OTP 26 through 29), works as a drop-in `:json_library` for Phoenix and Ecto, and beats both Elixir's built-in `JSON` module and `Jason` on decode speed, encode speed, and structured encode memory.
 
 ## Installation
 
@@ -149,16 +149,16 @@ Measured with Benchee (`BENCH_INPUTS=all BENCH_WARMUP=1 BENCH_TIME=2 BENCH_MEMOR
 
 | Input | ExJSON avg | Stdlib JSON avg | Jason avg | ExJSON mem | Stdlib JSON mem | Jason mem |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Blockchain | 29.73 μs | 34.81 μs | 60.46 μs | 45.85 KB | 81.04 KB | 78.97 KB |
-| Giphy | 418.95 μs | 490.69 μs | 956.05 μs | 450.86 KB | 852.73 KB | 861.60 KB |
-| GitHub | 136.61 μs | 161.62 μs | 189.38 μs | 124.90 KB | 219.89 KB | 221.23 KB |
-| GovTrack | 40.82 ms | 45.62 ms | 25.04 ms | 10.20 MB | 18.68 MB | 18.90 MB |
-| Issue 90 | 5.54 ms | 13.39 ms | 16.26 ms | 559.84 KB | 834.67 KB | 833.05 KB |
-| JSON Generator | 349.91 μs | 1,037.40 μs | 705.54 μs | 383.63 KB | 769.69 KB | 778.26 KB |
-| JSON Generator (Pretty) | 382.72 μs | 1,013.49 μs | 726.40 μs | 383.63 KB | 769.69 KB | 778.26 KB |
-| Pokedex | 313.98 μs | 606.73 μs | 528.43 μs | 333.33 KB | 649.82 KB | 659.05 KB |
-| UTF-8 escaped | 23.46 μs | 69.51 μs | 75.20 μs | 6.92 KB | 6.87 KB | 6.93 KB |
-| UTF-8 unescaped | 22.06 μs | 163.86 μs | 73.88 μs | 5.34 KB | 6.02 KB | 6.09 KB |
+| Blockchain | 27.75 μs | 35.23 μs | 60.56 μs | 41.68 KB | 81.04 KB | 78.97 KB |
+| Giphy | 334.51 μs | 436.42 μs | 711.00 μs | 401.22 KB | 852.73 KB | 861.60 KB |
+| GitHub | 93.35 μs | 100.54 μs | 187.77 μs | 111.22 KB | 219.89 KB | 221.23 KB |
+| GovTrack | 14.09 ms | 21.25 ms | 32.65 ms | 9.19 MB | 18.68 MB | 18.90 MB |
+| Issue 90 | 3.97 ms | 5.24 ms | 15.42 ms | 559.79 KB | 834.67 KB | 833.05 KB |
+| JSON Generator | 274.46 μs | 446.48 μs | 519.79 μs | 343.66 KB | 769.69 KB | 778.26 KB |
+| JSON Generator (Pretty) | 271.20 μs | 448.47 μs | 508.14 μs | 343.66 KB | 769.69 KB | 778.26 KB |
+| Pokedex | 240.48 μs | 330.87 μs | 722.95 μs | 302.23 KB | 649.82 KB | 659.05 KB |
+| UTF-8 escaped | 23.72 μs | 48.25 μs | 89.27 μs | 6.92 KB | 6.87 KB | 6.93 KB |
+| UTF-8 unescaped | 21.05 μs | 47.48 μs | 75.76 μs | 5.34 KB | 6.02 KB | 6.09 KB |
 
 Reproduce these benchmarks locally:
 

@@ -158,6 +158,58 @@ defmodule ExJSON.EncoderProtocolAndEdgeCasesTest do
       encoded_map = ExJSON.encode!(non_str_map)
       assert encoded_map in ["{1:\"a\",2:\"b\"}", "{2:\"b\",1:\"a\"}"]
 
+      mixed_map = %{1 => "a", "b" => 2, :c => 3, "d" => true, "e" => false, "f" => nil, "g" => ""}
+      mixed_encoded = ExJSON.encode!(mixed_map)
+      assert String.starts_with?(mixed_encoded, "{")
+      assert String.ends_with?(mixed_encoded, "}")
+
+      assert mixed_encoded
+             |> String.slice(1..-2//1)
+             |> String.split(",")
+             |> Enum.sort() == [
+               "\"b\":2",
+               "\"c\":3",
+               "\"d\":true",
+               "\"e\":false",
+               "\"f\":null",
+               "\"g\":\"\"",
+               "1:\"a\""
+             ]
+
+      atom_fallback_map = %{:a => 1, :b => 2, {1} => 3, "s" => 4}
+      atom_fallback_encoded = ExJSON.encode!(atom_fallback_map)
+      assert String.starts_with?(atom_fallback_encoded, "{")
+      assert String.ends_with?(atom_fallback_encoded, "}")
+
+      assert atom_fallback_encoded
+             |> String.slice(1..-2//1)
+             |> String.split(",")
+             |> Enum.sort() == [
+               "\"a\":1",
+               "\"b\":2",
+               "\"s\":4",
+               "[1]:3"
+             ]
+
+      single_maps = [
+        %{"s" => ""},
+        %{"s" => "hi"},
+        %{"i" => 42},
+        %{"big" => 1000},
+        %{"f" => 1.5},
+        %{"n" => nil},
+        %{"t" => true},
+        %{"fl" => false},
+        %{"arr" => [1, 2]},
+        %{a: 1},
+        %{a: "hi"}
+      ]
+
+      for m <- single_maps do
+        assert ExJSON.decode!(ExJSON.encode!(m)) ==
+                 Map.new(m, fn {k, v} -> {to_string(k), v} end)
+      end
+
       bool_key_map = %{true => 1, false => 2, nil => 3}
       {:ok, bool_encoded} = ExJSON.encode(bool_key_map)
       assert String.starts_with?(bool_encoded, "{")
