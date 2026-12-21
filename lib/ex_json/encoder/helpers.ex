@@ -24,7 +24,6 @@ defmodule ExJSON.Encoder.Helpers do
   @sl_mask 0x1FFFFFFF
   @sl_limit 0x20000000
   @small_ints List.to_tuple(for i <- 0..255, do: Integer.to_string(i))
-  @small_kv_ints List.to_tuple(for i <- 0..255, do: "\":#{i}")
   @small_kv_ints_c List.to_tuple(for i <- 0..255, do: "\":#{i},\"")
   @small_kv_ints_end List.to_tuple(for i <- 0..255, do: "\":#{i}}")
   @small_arr_ints List.to_tuple(for i <- 0..255, do: ",#{i}")
@@ -40,6 +39,7 @@ defmodule ExJSON.Encoder.Helpers do
     {:ok, :erlang.iolist_to_binary(encode_iodata(term, check_pattern()))}
   catch
     :throw, {:ex_json_encode_error, reason} -> {:error, reason}
+    :error, %Protocol.UndefinedError{protocol: ExJSON.Encoder} = e -> {:error, e}
   end
 
   @doc """
@@ -62,6 +62,7 @@ defmodule ExJSON.Encoder.Helpers do
     {:ok, encode_iodata(term, check_pattern())}
   catch
     :throw, {:ex_json_encode_error, reason} -> {:error, reason}
+    :error, %Protocol.UndefinedError{protocol: ExJSON.Encoder} = e -> {:error, e}
   end
 
   @doc """
@@ -95,6 +96,7 @@ defmodule ExJSON.Encoder.Helpers do
     {:ok, :erlang.iolist_to_binary(encode_array(list, check_pattern()))}
   catch
     :throw, {:ex_json_encode_error, reason} -> {:error, reason}
+    :error, %Protocol.UndefinedError{protocol: ExJSON.Encoder} = e -> {:error, e}
   end
 
   def enum_encode(coll) do
@@ -114,6 +116,7 @@ defmodule ExJSON.Encoder.Helpers do
     {:ok, :erlang.iolist_to_binary(encode_map(map, check_pattern()))}
   catch
     :throw, {:ex_json_encode_error, reason} -> {:error, reason}
+    :error, %Protocol.UndefinedError{protocol: ExJSON.Encoder} = e -> {:error, e}
   end
 
   def dict_encode([]), do: {:ok, "{}"}
@@ -122,6 +125,7 @@ defmodule ExJSON.Encoder.Helpers do
     {:ok, :erlang.iolist_to_binary(encode_pairs(list, check_pattern()))}
   catch
     :throw, {:ex_json_encode_error, reason} -> {:error, reason}
+    :error, %Protocol.UndefinedError{protocol: ExJSON.Encoder} = e -> {:error, e}
   end
 
   def dict_encode(coll) do
@@ -142,16 +146,13 @@ defmodule ExJSON.Encoder.Helpers do
   end
 
   @doc false
-  def encode_iodata_value(term, cc), do: encode_iodata(term, cc)
-
-  @doc false
   def encode_iodata_default(term), do: encode_iodata(term, check_pattern())
 
   @doc false
-  def encode_pairs_default(pairs), do: encode_pairs(pairs, check_pattern())
+  def encode_pairs_default(pairs, cc \\ check_pattern()), do: encode_pairs(pairs, cc)
 
   @doc false
-  def escape_inner_json(binary), do: escape_inner(binary, check_pattern())
+  def escape_inner_json(binary, cc \\ check_pattern()), do: escape_inner(binary, cc)
 
   defp escape_pattern do
     case :persistent_term.get(@escape_pattern_key, :undefined) do
@@ -165,68 +166,73 @@ defmodule ExJSON.Encoder.Helpers do
     end
   end
 
-  defp encode_iodata("", _cc), do: "\"\""
+  @doc false
+  def encode_iodata("", _cc), do: "\"\""
 
-  defp encode_iodata(binary, cc) when is_binary(binary) do
+  def encode_iodata(binary, cc) when is_binary(binary) do
     [?", escape_inner(binary, cc) | "\""]
   end
 
-  defp encode_iodata(number, _cc) when is_integer(number) and number >= 0 and number < 256 do
+  def encode_iodata(number, _cc) when is_integer(number) and number >= 0 and number < 256 do
     elem(@small_ints, number)
   end
 
-  defp encode_iodata(number, _cc) when is_integer(number) do
+  def encode_iodata(number, _cc) when is_integer(number) do
     Integer.to_string(number)
   end
 
-  defp encode_iodata(nil, _cc), do: "null"
-  defp encode_iodata(true, _cc), do: "true"
-  defp encode_iodata(false, _cc), do: "false"
+  def encode_iodata(nil, _cc), do: "null"
+  def encode_iodata(true, _cc), do: "true"
+  def encode_iodata(false, _cc), do: "false"
 
-  defp encode_iodata(number, _cc) when is_float(number) do
+  def encode_iodata(number, _cc) when is_float(number) do
     :erlang.float_to_binary(number, [:short])
   end
 
-  defp encode_iodata(map, _cc) when is_map(map) and not is_struct(map) and map_size(map) == 0 do
+  def encode_iodata(map, _cc) when is_map(map) and map_size(map) == 0 do
     "{}"
   end
 
-  defp encode_iodata(map, cc) when is_map(map) and not is_struct(map) do
+  def encode_iodata(%{__struct__: mod} = struct, cc) when is_atom(mod) do
+    encode_struct(mod, struct, cc)
+  end
+
+  def encode_iodata(map, cc) when is_map(map) do
     encode_map(map, cc)
   end
 
-  defp encode_iodata([], _cc), do: "[]"
+  def encode_iodata([], _cc), do: "[]"
 
-  defp encode_iodata([head | tail], cc)
-       when is_map(head) and not is_struct(head) and map_size(head) == 0 do
+  def encode_iodata([head | tail], cc)
+      when is_map(head) and not is_struct(head) and map_size(head) == 0 do
     ["[{}" | encode_array_rest(tail, cc)]
   end
 
-  defp encode_iodata([head | tail], cc) when is_map(head) and not is_struct(head) do
+  def encode_iodata([head | tail], cc) when is_map(head) and not is_struct(head) do
     [?[, encode_map(head, cc) | encode_array_rest(tail, cc)]
   end
 
-  defp encode_iodata(["" | tail], cc) do
+  def encode_iodata(["" | tail], cc) do
     ["[\"\"" | encode_array_rest(tail, cc)]
   end
 
-  defp encode_iodata([head | tail], cc) when is_binary(head) do
+  def encode_iodata([head | tail], cc) when is_binary(head) do
     ["[\"", escape_inner(head, cc), ?" | encode_array_rest(tail, cc)]
   end
 
-  defp encode_iodata([head | tail], cc) when is_integer(head) and head >= 0 and head < 256 do
+  def encode_iodata([head | tail], cc) when is_integer(head) and head >= 0 and head < 256 do
     [?[, elem(@small_ints, head) | encode_array_rest(tail, cc)]
   end
 
-  defp encode_iodata([head | tail], cc) when is_integer(head) do
+  def encode_iodata([head | tail], cc) when is_integer(head) do
     [?[, Integer.to_string(head) | encode_array_rest(tail, cc)]
   end
 
-  defp encode_iodata([head | tail], cc) when is_float(head) do
+  def encode_iodata([head | tail], cc) when is_float(head) do
     [?[, :erlang.float_to_binary(head, [:short]) | encode_array_rest(tail, cc)]
   end
 
-  defp encode_iodata([{key, _} | _] = list, cc) when is_atom(key) do
+  def encode_iodata([{key, _} | _] = list, cc) when is_atom(key) do
     if keyword_list?(list) do
       encode_pairs(list, cc)
     else
@@ -234,17 +240,17 @@ defmodule ExJSON.Encoder.Helpers do
     end
   end
 
-  defp encode_iodata([head | tail], cc) do
+  def encode_iodata([head | tail], cc) do
     [?[, encode_iodata(head, cc) | encode_array_rest(tail, cc)]
   end
 
-  defp encode_iodata(atom, cc) when is_atom(atom) do
-    [?", escape_inner(Atom.to_string(atom), cc), ?"]
+  def encode_iodata(atom, cc) when is_atom(atom) do
+    [?", escape_inner(Atom.to_string(atom), cc) | "\""]
   end
 
-  defp encode_iodata({}, _cc), do: "[]"
+  def encode_iodata({}, _cc), do: "[]"
 
-  defp encode_iodata(tuple, cc) when is_tuple(tuple) do
+  def encode_iodata(tuple, cc) when is_tuple(tuple) do
     [
       ?[,
       encode_iodata(elem(tuple, 0), cc)
@@ -252,13 +258,27 @@ defmodule ExJSON.Encoder.Helpers do
     ]
   end
 
-  defp encode_iodata(bitstring, _cc) when is_bitstring(bitstring) do
+  def encode_iodata(bitstring, _cc) when is_bitstring(bitstring) do
     throw({:ex_json_encode_error, :invalid_bitstring})
   end
 
-  defp encode_iodata(term, _cc) do
-    Iodata.encode_iodata(term, :default)
+  def encode_iodata(term, cc) do
+    Iodata.encode_iodata(term, {:default, cc})
   end
+
+  defp encode_struct(DateTime, val, _cc), do: [?", DateTime.to_iso8601(val) | "\""]
+  defp encode_struct(NaiveDateTime, val, _cc), do: [?", NaiveDateTime.to_iso8601(val) | "\""]
+  defp encode_struct(Date, val, _cc), do: [?", Date.to_iso8601(val) | "\""]
+  defp encode_struct(Time, val, _cc), do: [?", Time.to_iso8601(val) | "\""]
+
+  if Code.ensure_loaded?(Decimal) do
+    defp encode_struct(Decimal, val, _cc), do: [?", Decimal.to_string(val, :normal) | "\""]
+  end
+
+  defp encode_struct(ExJSON.Fragment, %{encode: fun}, _cc), do: fun.(:default)
+  defp encode_struct(ExJSON.OrderedObject, %{values: []}, _cc), do: "{}"
+  defp encode_struct(ExJSON.OrderedObject, %{values: values}, cc), do: encode_pairs(values, cc)
+  defp encode_struct(_mod, struct, cc), do: Iodata.encode_iodata(struct, {:default, cc})
 
   @doc false
   def validate_custom_utf8!(encoded) do
@@ -333,41 +353,34 @@ defmodule ExJSON.Encoder.Helpers do
     ]
   end
 
-  defp encode_pairs([{key, value} | tail], cc) do
-    encode_pair_kv("{\"", ?{, key, value, encode_pairs_rest(tail, cc), cc)
+  defp encode_pairs([{key, value}], cc) do
+    ["{\"" | encode_val_close(encode_map_key(key, cc), value, cc)]
   end
 
-  defp encode_pairs_rest([], _cc), do: [?}]
+  defp encode_pairs([{key, value} | tail], cc) do
+    ["{\"" | encode_val_comma(encode_map_key(key, cc), value, encode_pairs_rest(tail, cc), cc)]
+  end
+
+  defp encode_pairs_rest([{key, value}], cc) do
+    encode_val_close(encode_map_key(key, cc), value, cc)
+  end
 
   defp encode_pairs_rest([{key, value} | tail], cc) do
-    encode_pair_kv(",\"", ?,, key, value, encode_pairs_rest(tail, cc), cc)
+    encode_val_comma(encode_map_key(key, cc), value, encode_pairs_rest(tail, cc), cc)
   end
 
   defp encode_map(map, cc) do
-    case :maps.next(:maps.iterator(map)) do
-      {key, value, iter} when is_binary(key) ->
-        acc = encode_val_close(escape_inner(key, cc), value, cc)
+    {key, value, iter} = :maps.next(:maps.iterator(map))
+    acc = encode_val_close(encode_map_key(key, cc), value, cc)
 
-        case :maps.next(iter) do
-          :none -> ["{\"" | acc]
-          next -> encode_map_str_loop(next, cc, acc)
-        end
-
-      {key, value, iter} when is_atom(key) and key not in [nil, true, false] ->
-        acc = encode_val_close(escape_inner(Atom.to_string(key), cc), value, cc)
-
-        case :maps.next(iter) do
-          :none -> ["{\"" | acc]
-          next -> encode_map_str_loop(next, cc, acc)
-        end
-
-      other ->
-        encode_map_loop(other, cc, [?}])
+    case :maps.next(iter) do
+      :none -> ["{\"" | acc]
+      next -> encode_map_str_loop(next, cc, acc)
     end
   end
 
-  defp encode_map_str_loop({key, value, iter}, cc, acc) when is_binary(key) do
-    acc2 = encode_val_comma(escape_inner(key, cc), value, acc, cc)
+  defp encode_map_str_loop({key, value, iter}, cc, acc) do
+    acc2 = encode_val_comma(encode_map_key(key, cc), value, acc, cc)
 
     case :maps.next(iter) do
       :none -> ["{\"" | acc2]
@@ -375,40 +388,17 @@ defmodule ExJSON.Encoder.Helpers do
     end
   end
 
-  defp encode_map_str_loop({key, value, iter}, cc, acc)
-       when is_atom(key) and key not in [nil, true, false] do
-    acc2 = encode_val_comma(escape_inner(Atom.to_string(key), cc), value, acc, cc)
+  @compile {:inline, encode_map_key: 2, encode_val_close: 3, encode_val_comma: 4}
+  defp encode_map_key(key, cc) when is_binary(key), do: escape_inner(key, cc)
+  defp encode_map_key(key, cc) when is_atom(key), do: escape_inner(Atom.to_string(key), cc)
+  defp encode_map_key(key, cc), do: encode_other_key(key, cc)
 
-    case :maps.next(iter) do
-      :none -> ["{\"" | acc2]
-      next -> encode_map_str_loop(next, cc, acc2)
-    end
+  defp encode_other_key(key, _cc) when is_integer(key) and key >= 0 and key < 256 do
+    elem(@small_ints, key)
   end
 
-  defp encode_map_str_loop(other, cc, acc) do
-    encode_map_loop(other, cc, [",\"" | acc])
-  end
-
-  defp encode_map_loop({key, value, iter}, cc, acc) do
-    k_io = encode_fallback_key(key, cc)
-    v_io = encode_iodata(value, cc)
-
-    case :maps.next(iter) do
-      :none -> [?{, k_io, ?:, v_io | acc]
-      next -> encode_map_loop(next, cc, [?,, k_io, ?:, v_io | acc])
-    end
-  end
-
-  defp encode_fallback_key(key, cc) when is_binary(key), do: [?", escape_inner(key, cc) | "\""]
-
-  defp encode_fallback_key(key, cc) when is_atom(key) and key not in [nil, true, false] do
-    [?", escape_inner(Atom.to_string(key), cc) | "\""]
-  end
-
-  defp encode_fallback_key(key, cc), do: encode_iodata(key, cc)
-
-  @compile {:inline,
-            encode_val_close: 3, encode_val_comma: 4, encode_pair_kv: 6, encode_val_tail: 5}
+  defp encode_other_key(key, _cc) when is_integer(key), do: Integer.to_string(key)
+  defp encode_other_key(key, cc), do: escape_inner(String.Chars.to_string(key), cc)
   defp encode_val_close(key_io, "", _cc), do: [key_io | "\":\"\"}"]
 
   defp encode_val_close(key_io, value, cc) when is_binary(value) do
@@ -461,56 +451,6 @@ defmodule ExJSON.Encoder.Helpers do
 
   defp encode_val_comma(key_io, value, acc, cc) do
     [key_io, "\":", encode_iodata(value, cc), ",\"" | acc]
-  end
-
-  defp encode_pair_kv(qopen, _open, key, value, tail, cc) when is_binary(key) do
-    encode_val_tail(qopen, escape_inner(key, cc), value, tail, cc)
-  end
-
-  defp encode_pair_kv(qopen, _open, key, value, tail, cc)
-       when is_atom(key) and key not in [nil, true, false] do
-    encode_val_tail(qopen, escape_inner(Atom.to_string(key), cc), value, tail, cc)
-  end
-
-  defp encode_pair_kv(_qopen, open, key, value, tail, cc) do
-    [open, encode_iodata(key, cc), ?:, encode_iodata(value, cc) | tail]
-  end
-
-  defp encode_val_tail(open, key_io, "", tail, _cc) do
-    [open, key_io, "\":\"\"" | tail]
-  end
-
-  defp encode_val_tail(open, key_io, value, tail, cc) when is_binary(value) do
-    [open, key_io, "\":\"", escape_inner(value, cc), ?" | tail]
-  end
-
-  defp encode_val_tail(open, key_io, value, tail, _cc)
-       when is_integer(value) and value >= 0 and value < 256 do
-    [open, key_io, elem(@small_kv_ints, value) | tail]
-  end
-
-  defp encode_val_tail(open, key_io, value, tail, _cc) when is_integer(value) do
-    [open, key_io, "\":", Integer.to_string(value) | tail]
-  end
-
-  defp encode_val_tail(open, key_io, nil, tail, _cc) do
-    [open, key_io, "\":null" | tail]
-  end
-
-  defp encode_val_tail(open, key_io, true, tail, _cc) do
-    [open, key_io, "\":true" | tail]
-  end
-
-  defp encode_val_tail(open, key_io, false, tail, _cc) do
-    [open, key_io, "\":false" | tail]
-  end
-
-  defp encode_val_tail(open, key_io, value, tail, _cc) when is_float(value) do
-    [open, key_io, "\":", :erlang.float_to_binary(value, [:short]) | tail]
-  end
-
-  defp encode_val_tail(open, key_io, value, tail, cc) do
-    [open, key_io, "\":", encode_iodata(value, cc) | tail]
   end
 
   @compile {:inline, escape_inner: 2}

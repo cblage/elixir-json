@@ -81,8 +81,9 @@ Passing `[]` (or using the `/1` functions) routes straight to the zero-overhead 
 
 - `:keys` controls object key conversion:
   - `:strings` (default): binary keys.
-  - `:atoms`: converts keys via `String.to_atom/1` (do not use on untrusted input).
-  - `:atoms!`: converts keys via `String.to_existing_atom/1` (raises `ArgumentError` if an atom does not exist).
+  - `:copy`: copies object keys via `:binary.copy/1` while leaving string values as sub-binary references.
+  - `:atoms`: converts keys via `:erlang.binary_to_atom/2` (do not use on untrusted input).
+  - `:atoms!`: converts keys via `:erlang.binary_to_existing_atom/2` (raises `ArgumentError` if an atom does not exist).
   - `(String.t() -> term())`: custom 1-arity transform function applied left-to-right.
 - `:strings` controls binary allocation:
   - `:reference` (default): sub-binary references into the source payload.
@@ -114,17 +115,16 @@ ExJSON.encode!(%{payload: fragment, raw: ExJSON.Fragment.new(~S({"ok":true}))})
 | `Jason.encode/1,2`, `encode!/1,2` | `ExJSON.encode/1,2`, `encode!/1,2` | Same `:escape`, `:maps`, `:pretty` options |
 | `Jason.encode_to_iodata/1,2`, `!` | `ExJSON.encode_to_iodata/1,2`, `!` | Validates UTF-8 on the fly without flattening |
 | `Jason.decode/1,2`, `decode!/1,2` | `ExJSON.decode/1,2`, `decode!/1,2` | Same `:keys`, `:strings`, `:objects`, `:floats` options |
-| `@derive {Jason.Encoder, ...}` | `@derive {ExJSON.Encoder, ...}` | Same `:only` and `:except` options; non-derived structs fall back to `Any` |
+| `@derive {Jason.Encoder, ...}` | `@derive {ExJSON.Encoder, ...}` | Same `:only` and `:except` options; non-derived structs raise `Protocol.UndefinedError` |
 | `Jason.Formatter` | `ExJSON.Formatter` | Same `pretty_print*` and `minimize*` API |
 | `Jason.Fragment` | `ExJSON.Fragment` | Same `new/1` API |
 | `Jason.OrderedObject` | `ExJSON.OrderedObject` | Same `Access`, `Enumerable`, and encoding support |
 | `Jason.Helpers` | `ExJSON.Helpers` | Same `json_map/1` and `json_map_take/2` macros |
 | `Jason.Sigil` | `ExJSON.Sigil` | Same `~j` and `~J` modifiers (`a`, `A`, `r`, `c`) |
 
-Two intentional differences to note when migrating:
+One intentional difference to note when migrating:
 
-1. `ExJSON` resolves duplicate object keys with last-key-wins (`%{"a" => "c"}` for `{"a":"b","a":"c"}`), whereas `Jason` and Erlang `:json` keep the first key.
-2. Non-derived structs without a custom `ExJSON.Encoder` implementation fall back to `ExJSON.Encoder.Any` (encoding all struct fields including `"__struct__"`) instead of raising `Protocol.UndefinedError`; add `@derive ExJSON.Encoder` on structs where you want strict field control.
+- `ExJSON` resolves duplicate object keys with last-key-wins (`%{"a" => "c"}` for `{"a":"b","a":"c"}`), matching JavaScript `JSON.parse`, Python `json.loads`, Go `encoding/json`, and Rust `serde_json`, whereas `Jason` and Erlang `:json` keep the first key.
 
 ## Benchmarks
 
@@ -159,6 +159,29 @@ Measured with Benchee (`BENCH_INPUTS=all BENCH_WARMUP=1 BENCH_TIME=2 BENCH_MEMOR
 | Pokedex | 240.48 μs | 330.87 μs | 722.95 μs | 302.23 KB | 649.82 KB | 659.05 KB |
 | UTF-8 escaped | 23.72 μs | 48.25 μs | 89.27 μs | 6.92 KB | 6.87 KB | 6.93 KB |
 | UTF-8 unescaped | 21.05 μs | 47.48 μs | 75.76 μs | 5.34 KB | 6.02 KB | 6.09 KB |
+
+### Options, Structs, and Formatter (`ExJSON` vs `Jason`)
+
+Interleaved GC-normalized median timings on the same hardware across `/2` options, built-in structs, `OrderedObject`, `Helpers`, and `ExJSON.Formatter`:
+
+| Workload | ExJSON median | Jason median | Speedup |
+| --- | ---: | ---: | ---: |
+| `Formatter.pretty_print` (`Pokedex`) | 444 μs | 3,567 μs | 8.03x |
+| `encode!` `pretty: true` (`Pokedex`) | 686 μs | 5,058 μs | 7.37x |
+| `Formatter.minimize` (`JSON Generator Pretty`) | 718 μs | 4,862 μs | 6.77x |
+| `encode!` `maps: :strict` (`Pokedex`) | 276 μs | 1,256 μs | 4.55x |
+| `encode!` `escape: :javascript_safe` (`Giphy`) | 372 μs | 944 μs | 2.54x |
+| `decode!` `objects: :ordered_objects` (`Pokedex`) | 199 μs | 298 μs | 1.50x |
+| `decode!` `floats: :decimals` (`Pokedex`) | 233 μs | 349 μs | 1.50x |
+| `decode!` `keys: :atoms!` (`Pokedex`) | 306 μs | 410 μs | 1.34x |
+| `decode!` `strings: :copy` (`Giphy`) | 719 μs | 922 μs | 1.28x |
+| `decode!` `keys: :atoms!` (`Giphy`) | 664 μs | 832 μs | 1.25x |
+| `encode!` maps with `DateTime` + `Decimal` (x500) | 453 μs | 564 μs | 1.25x |
+| `encode!` `OrderedObject` (x500) | 445 μs | 548 μs | 1.23x |
+| `encode!` `escape: :html_safe` (`Giphy`) | 638 μs | 779 μs | 1.22x |
+| `encode!` `escape: :unicode_safe` (`UTF-8`) | 163 μs | 179 μs | 1.10x |
+| `encode!` `OrderedObject` `maps: :strict` (x500) | 855 μs | 917 μs | 1.07x |
+| `encode!` `Helpers.json_map_take` (x500) | 689 μs | 717 μs | 1.04x |
 
 Reproduce these benchmarks locally:
 

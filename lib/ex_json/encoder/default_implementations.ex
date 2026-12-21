@@ -145,12 +145,35 @@ defimpl ExJSON.Encoder, for: Any do
   end
 
   @doc """
-  Encodes a map into a JSON object
+  Raises `Protocol.UndefinedError` for structs without an explicit or derived
+  `ExJSON.Encoder` implementation, and inspects non-struct fallback values.
   """
-  def encode(%{} = struct) do
-    struct
-    |> Map.to_list()
-    |> ExJSON.Encoder.Helpers.dict_encode()
+  def encode(%_{} = struct) do
+    raise Protocol.UndefinedError,
+      protocol: @protocol,
+      value: struct,
+      description: """
+      ExJSON.Encoder protocol must always be explicitly implemented for structs.
+
+      If you own the struct, you can derive the implementation specifying \
+      which fields should be encoded to JSON:
+
+          @derive {ExJSON.Encoder, only: [...]}
+          defstruct ...
+
+      It is also possible to encode all fields, although this should be \
+      used carefully to avoid accidentally leaking private information \
+      when new fields are added:
+
+          @derive ExJSON.Encoder
+          defstruct ...
+
+      Finally, if you do not own the struct you want to encode to JSON, \
+      you may use Protocol.derive/3 placed outside of any module:
+
+          Protocol.derive(ExJSON.Encoder, NameOfTheStruct, only: [...])
+          Protocol.derive(ExJSON.Encoder, NameOfTheStruct)
+      """
   end
 
   def encode(x) do
@@ -267,6 +290,10 @@ defimpl ExJSON.Encoder, for: Any do
       end
 
       defimpl ExJSON.Encoder.Iodata, for: unquote(module) do
+        def encode_iodata(%{unquote_splicing(kv)}, {:default, unquote(cc_var)}) do
+          unquote(default_iodata)
+        end
+
         def encode_iodata(%{unquote_splicing(kv)}, :default) do
           unquote(cc_var) = ExJSON.Encoder.Helpers.check_pattern()
           unquote(default_iodata)
@@ -280,48 +307,47 @@ defimpl ExJSON.Encoder, for: Any do
   end
 
   defp build_default_iodata(kv, cc_var) do
-    parts =
-      kv
-      |> Enum.with_index()
-      |> Enum.flat_map(fn {{field, var}, idx} ->
-        sep = if idx == 0, do: "{", else: ","
-        {:ok, encoded_key} = ExJSON.Encoder.Helpers.encode_string(Atom.to_string(field))
-        prefix = sep <> encoded_key <> ":"
+    kv
+    |> Enum.with_index()
+    |> Enum.flat_map(fn {{field, var}, idx} ->
+      sep = if idx == 0, do: "{", else: ","
+      {:ok, encoded_key} = ExJSON.Encoder.Helpers.encode_string(Atom.to_string(field))
+      prefix = sep <> encoded_key <> ":"
 
-        [
-          prefix,
-          quote(do: ExJSON.Encoder.Helpers.encode_iodata_value(unquote(var), unquote(cc_var)))
-        ]
-      end)
-
-    parts ++ [?}]
+      [
+        prefix,
+        quote(do: ExJSON.Encoder.Helpers.encode_iodata(unquote(var), unquote(cc_var)))
+      ]
+    end)
+    |> close_improper_brace()
   end
 
   defp build_opts_iodata(kv, opts_var) do
-    parts =
-      kv
-      |> Enum.with_index()
-      |> Enum.flat_map(fn {{field, var}, idx} ->
-        sep = if idx == 0, do: "{", else: ","
-        key_str = Atom.to_string(field)
+    kv
+    |> Enum.with_index()
+    |> Enum.flat_map(fn {{field, var}, idx} ->
+      sep = if idx == 0, do: "{", else: ","
+      key_str = Atom.to_string(field)
 
-        key_parts =
-          if all_escape_safe_ascii?(key_str) do
-            ["#{sep}\"#{key_str}\":"]
-          else
-            [
-              sep,
-              quote(do: ExJSON.Encoder.Options.encode_key(unquote(key_str), unquote(opts_var))),
-              ?:
-            ]
-          end
+      key_parts =
+        if all_escape_safe_ascii?(key_str) do
+          ["#{sep}\"#{key_str}\":"]
+        else
+          [
+            sep,
+            quote(do: ExJSON.Encoder.Options.encode_key(unquote(key_str), unquote(opts_var))),
+            ?:
+          ]
+        end
 
-        key_parts ++
-          [quote(do: ExJSON.Encoder.Options.encode_value(unquote(var), unquote(opts_var)))]
-      end)
-
-    parts ++ [?}]
+      key_parts ++
+        [quote(do: ExJSON.Encoder.Options.encode_value(unquote(var), unquote(opts_var)))]
+    end)
+    |> close_improper_brace()
   end
+
+  defp close_improper_brace([last]), do: [{:|, [], [last, "}"]}]
+  defp close_improper_brace([head | tail]), do: [head | close_improper_brace(tail)]
 
   defp all_escape_safe_ascii?(<<c, rest::binary>>)
        when c >= 0x20 and c < 0x7F and c != ?" and c != ?\\ and c != ?/ and c != ?<,

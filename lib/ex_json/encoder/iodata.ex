@@ -29,10 +29,14 @@ defimpl ExJSON.Encoder.Iodata, for: Any do
     encode_via_protocol(term)
   end
 
+  def encode_iodata(term, {:default, _cc}) do
+    encode_via_protocol(term)
+  end
+
   def encode_iodata(term, opts) do
     case Encoder.impl_for(term) do
       ExJSON.Encoder.Any when is_struct(term) ->
-        Options.encode_pairs(Map.to_list(term), opts)
+        Encoder.Any.encode(term)
 
       ExJSON.Encoder.Any ->
         term |> Kernel.inspect() |> Options.encode_string_iodata(opts)

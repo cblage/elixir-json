@@ -83,11 +83,9 @@ defmodule JSONEncodeTest do
     defstruct name: "John", age: 27
   end
 
-  test "convert a default struct into correct JSON" do
-    assert {:ok, encoded} = ExJSON.encode(%User{})
-
-    assert ExJSON.decode(encoded) ==
-             {:ok, %{"__struct__" => "Elixir.JSONEncodeTest.User", "age" => 27, "name" => "John"}}
+  test "returns Protocol.UndefinedError for non-derived structs" do
+    assert {:error, %Protocol.UndefinedError{protocol: ExJSON.Encoder}} = ExJSON.encode(%User{})
+    assert_raise Protocol.UndefinedError, fn -> ExJSON.encode!(%User{}) end
   end
 
   test "convert floats, tuples, empty containers, and utf8 strings into correct JSON" do
@@ -106,16 +104,20 @@ defmodule JSONEncodeTest do
     assert ExJSON.decode!(ExJSON.encode!(input)) == input
   end
 
-  test "delegates structs and non-built-in terms through ExJSON.Encoder protocol fallback" do
-    assert {:ok, encoded} = ExJSON.encode(%{users: [%User{}]})
+  test "delegates derived structs and non-built-in terms through ExJSON.Encoder protocol" do
+    derived = %ExJSON.EncoderTestSupport.DerivedAll{id: 1, name: "John", inserted_at: nil}
+    assert {:ok, encoded} = ExJSON.encode(%{users: [derived]})
 
     assert ExJSON.decode(encoded) ==
              {:ok,
               %{
                 "users" => [
-                  %{"__struct__" => "Elixir.JSONEncodeTest.User", "age" => 27, "name" => "John"}
+                  %{"id" => 1, "inserted_at" => nil, "name" => "John"}
                 ]
               }}
+
+    assert {:error, %Protocol.UndefinedError{protocol: ExJSON.Encoder}} =
+             ExJSON.encode(%{users: [%User{}]})
 
     pid = self()
     assert ExJSON.encode(pid) == {:ok, "\"#{inspect(pid)}\""}
@@ -175,7 +177,7 @@ defmodule JSONEncodeTest do
 
     assert ExJSON.encode(%{"a\"b\nc" => 1}) == {:ok, "{\"a\\\"b\\nc\":1}"}
     assert ExJSON.encode(%{:"a\"b" => 1}) == {:ok, "{\"a\\\"b\":1}"}
-    assert ExJSON.encode(%{nil => 1}) == {:ok, "{null:1}"}
+    assert ExJSON.encode(%{nil => 1}) == {:ok, "{\"nil\":1}"}
     assert ExJSON.encode([{:a, 1}, 2]) == {:ok, "[[\"a\",1],2]"}
   end
 
@@ -237,7 +239,12 @@ defmodule JSONEncodeTest do
       [1, 2, "", "x\ny", 3.5, nil, true, false, %{}],
       {1, :two, "three"},
       [a: 1, b: "ok"],
-      %{"" => 1, "k" => "v", "u" => "é\n\"", "nested" => [%User{}]},
+      %{
+        "" => 1,
+        "k" => "v",
+        "u" => "é\n\"",
+        "nested" => [%ExJSON.EncoderTestSupport.DerivedAll{id: 1, name: "John", inserted_at: nil}]
+      },
       pid
     ]
 
@@ -259,7 +266,7 @@ defmodule JSONEncodeTest do
           %{"ok" => <<0xFF>>},
           [a: <<0xFF>>],
           {<<0xFF>>},
-          %User{name: <<0xFF>>}
+          %ExJSON.EncoderTestSupport.DerivedAll{id: 1, name: <<0xFF>>, inserted_at: nil}
         ] do
       assert ExJSON.encode_to_iodata(invalid) == {:error, :invalid_utf8}
       assert ExJSON.encode(invalid) == {:error, :invalid_utf8}
@@ -269,7 +276,11 @@ defmodule JSONEncodeTest do
       end
     end
 
-    for bad_bits <- [<<1::1>>, [<<1::1>>], %User{name: <<1::1>>}] do
+    for bad_bits <- [
+          <<1::1>>,
+          [<<1::1>>],
+          %ExJSON.EncoderTestSupport.DerivedAll{id: 1, name: <<1::1>>, inserted_at: nil}
+        ] do
       assert ExJSON.encode_to_iodata(bad_bits) == {:error, :invalid_bitstring}
 
       assert_raise ExJSON.Encoder.Error, ~r/invalid_bitstring/, fn ->
@@ -379,7 +390,11 @@ defmodule JSONEncodeTest do
       [%{}, %{}],
       [%{"a" => 1}, %{}, %{"b" => "long-ascii-string-over-twenty-eight-bytes"}],
       [%{}, %{"x" => [%{"y" => 2}, %{}]}],
-      [%User{name: "Ada", age: 36}, %{}, %{"ok" => true}]
+      [
+        %ExJSON.EncoderTestSupport.DerivedAll{id: 1, name: "Ada", inserted_at: nil},
+        %{},
+        %{"ok" => true}
+      ]
     ]
 
     for input <- cases do

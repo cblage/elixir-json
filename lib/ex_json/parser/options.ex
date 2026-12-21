@@ -1,14 +1,43 @@
 defmodule ExJSON.Parser.Options do
   @moduledoc false
+  @dialyzer :no_improper_lists
+
+  import Bitwise
+  import ExJSON.Parser.SWAR
 
   alias ExJSON.Decoder.UnexpectedEndOfBufferError
   alias ExJSON.Decoder.UnexpectedTokenError
   alias ExJSON.OrderedObject
-  alias ExJSON.Parser
   alias ExJSON.Parser.Number, as: NumberParser
+  alias ExJSON.Parser.String, as: StringParser
 
-  @type config ::
-          {(binary() -> term()), boolean(), :maps | :ordered_objects, :native | :decimals}
+  @low7 0x7F7F7F7F7F7F7F
+  @high7 0x80808080808080
+  @add60_7 0x60606060606060
+  @quot7 0x22222222222222
+  @bslh7 0x5C5C5C5C5C5C5C
+  @seg_limit 0x8000000
+  @seg_mask27 0x7FFFFFF
+  @seg_esc_lit {"/", "\n", "\"", "\\", "\t", "\r", "\b", "\f", "//"}
+
+  @pow10 {1.0, 1.0e1, 1.0e2, 1.0e3, 1.0e4, 1.0e5, 1.0e6, 1.0e7, 1.0e8, 1.0e9, 1.0e10, 1.0e11,
+          1.0e12, 1.0e13, 1.0e14, 1.0e15, 1.0e16, 1.0e17, 1.0e18, 1.0e19, 1.0e20, 1.0e21, 1.0e22}
+
+  @type key_mode :: :strings | :copy | :atoms | :atoms! | (binary() -> term())
+  @type config :: {key_mode(), boolean(), :maps | :ordered_objects, :native | :decimals}
+
+  @compile {:inline,
+            convert_key: 2,
+            maybe_copy: 2,
+            finish_obj: 3,
+            finish_arr: 1,
+            finish_key_slice: 8,
+            finish_str_slice: 6,
+            push_str_seg: 7,
+            seg_p: 2,
+            seg_e: 1,
+            build_str_segs: 4,
+            ret_val: 6}
 
   @spec parse_opts!(keyword()) :: :default | config()
   def parse_opts!(opts) when is_list(opts) do
@@ -25,19 +54,16 @@ defmodule ExJSON.Parser.Options do
 
   @spec decode(binary() | list() | bitstring(), config()) :: {:ok, term()} | {:error, term()}
   def decode(bin, cfg) when is_binary(bin) do
-    {val, rest} = parse_value(skip_ws(bin), [], cfg)
-    finish_decode(skip_ws(rest), val)
+    {val, rest, _pos} = parse_root(bin, bin, 0, cfg)
+    finish_decode(skip_trailing_ws(rest), val)
   catch
     :throw, reason -> {:error, reason}
   end
 
   def decode(charlist, cfg) when is_list(charlist) do
     case charlist_to_binary(charlist) do
-      {:ok, binary} ->
-        binary |> decode(cfg) |> format_charlist_result()
-
-      :error ->
-        {:error, {:unexpected_token, charlist}}
+      {:ok, binary} -> binary |> decode(cfg) |> format_charlist_result()
+      :error -> {:error, {:unexpected_token, charlist}}
     end
   end
 
@@ -61,17 +87,12 @@ defmodule ExJSON.Parser.Options do
 
   def decode!(charlist, cfg) when is_list(charlist) do
     case charlist_to_binary(charlist) do
-      {:ok, binary} ->
-        decode_charlist!(binary, cfg)
-
-      :error ->
-        raise UnexpectedTokenError, token: charlist
+      {:ok, binary} -> decode_charlist!(binary, cfg)
+      :error -> raise UnexpectedTokenError, token: charlist
     end
   end
 
-  def decode!(bitstring, _cfg) do
-    raise UnexpectedTokenError, token: bitstring
-  end
+  def decode!(bitstring, _cfg), do: raise(UnexpectedTokenError, token: bitstring)
 
   defp decode_charlist!(binary, cfg) do
     case decode(binary, cfg) do
@@ -88,60 +109,54 @@ defmodule ExJSON.Parser.Options do
     end
   end
 
-  defp parse_opts_loop([{:keys, mode} | rest], _keys, strings, objects, floats)
-       when mode in [:strings, :atoms, :atoms!] or is_function(mode, 1) do
-    parse_opts_loop(rest, mode, strings, objects, floats)
-  end
+  defp parse_opts_loop([{:keys, mode} | rest], _k, s, o, f)
+       when mode in [:strings, :copy, :atoms, :atoms!] or is_function(mode, 1),
+       do: parse_opts_loop(rest, mode, s, o, f)
 
-  defp parse_opts_loop([{:keys, other} | _], _keys, _strings, _objects, _floats) do
+  defp parse_opts_loop([{:keys, other} | _], _k, _s, _o, _f) do
     raise ArgumentError,
           "invalid :keys option: #{inspect(other)} " <>
-            "(expected :strings, :atoms, :atoms!, or a 1-arity function)"
+            "(expected :strings, :copy, :atoms, :atoms!, or a 1-arity function)"
   end
 
-  defp parse_opts_loop([{:strings, mode} | rest], keys, _strings, objects, floats)
-       when mode in [:reference, :copy] do
-    parse_opts_loop(rest, keys, mode, objects, floats)
-  end
+  defp parse_opts_loop([{:strings, mode} | rest], k, _s, o, f) when mode in [:reference, :copy],
+    do: parse_opts_loop(rest, k, mode, o, f)
 
-  defp parse_opts_loop([{:strings, other} | _], _keys, _strings, _objects, _floats) do
+  defp parse_opts_loop([{:strings, other} | _], _k, _s, _o, _f) do
     raise ArgumentError,
           "invalid :strings option: #{inspect(other)} (expected :reference or :copy)"
   end
 
-  defp parse_opts_loop([{:objects, mode} | rest], keys, strings, _objects, floats)
-       when mode in [:maps, :ordered_objects] do
-    parse_opts_loop(rest, keys, strings, mode, floats)
-  end
+  defp parse_opts_loop([{:objects, mode} | rest], k, s, _o, f)
+       when mode in [:maps, :ordered_objects],
+       do: parse_opts_loop(rest, k, s, mode, f)
 
-  defp parse_opts_loop([{:objects, other} | _], _keys, _strings, _objects, _floats) do
+  defp parse_opts_loop([{:objects, other} | _], _k, _s, _o, _f) do
     raise ArgumentError,
           "invalid :objects option: #{inspect(other)} (expected :maps or :ordered_objects)"
   end
 
-  defp parse_opts_loop([{:floats, :native} | rest], keys, strings, objects, _floats) do
-    parse_opts_loop(rest, keys, strings, objects, :native)
-  end
+  defp parse_opts_loop([{:floats, :native} | rest], k, s, o, _f),
+    do: parse_opts_loop(rest, k, s, o, :native)
 
-  defp parse_opts_loop([{:floats, :decimals} | rest], keys, strings, objects, _floats) do
+  defp parse_opts_loop([{:floats, :decimals} | rest], k, s, o, _f) do
     ensure_decimal_available!()
-    parse_opts_loop(rest, keys, strings, objects, :decimals)
+    parse_opts_loop(rest, k, s, o, :decimals)
   end
 
-  defp parse_opts_loop([{:floats, other} | _], _keys, _strings, _objects, _floats) do
+  defp parse_opts_loop([{:floats, other} | _], _k, _s, _o, _f) do
     raise ArgumentError,
           "invalid :floats option: #{inspect(other)} (expected :native or :decimals)"
   end
 
-  defp parse_opts_loop([{key, _} | _], _keys, _strings, _objects, _floats) do
-    raise ArgumentError, "unknown decode option: #{inspect(key)}"
-  end
+  defp parse_opts_loop([{key, _} | _], _k, _s, _o, _f),
+    do: raise(ArgumentError, "unknown decode option: #{inspect(key)}")
 
   defp parse_opts_loop([], :strings, :reference, :maps, :native), do: :default
 
   defp parse_opts_loop([], keys, strings, objects, floats) do
     copy? = strings == :copy
-    {build_key_fn(keys, copy?), copy?, objects, floats}
+    {normalize_key_mode(keys, copy?), copy?, objects, floats}
   end
 
   if Code.ensure_loaded?(Decimal) do
@@ -152,213 +167,676 @@ defmodule ExJSON.Parser.Options do
     end
   end
 
-  defp build_key_fn(:strings, false), do: & &1
-  defp build_key_fn(:strings, true), do: &:binary.copy/1
-  defp build_key_fn(:atoms, _copy?), do: &String.to_atom/1
-  defp build_key_fn(:atoms!, _copy?), do: &String.to_existing_atom/1
-  defp build_key_fn(fun, false), do: fun
-  defp build_key_fn(fun, true), do: fn key -> fun.(:binary.copy(key)) end
+  defp normalize_key_mode(:strings, false), do: :strings
+  defp normalize_key_mode(:strings, true), do: :copy
+  defp normalize_key_mode(:copy, _copy?), do: :copy
+  defp normalize_key_mode(:atoms, _copy?), do: :atoms
+  defp normalize_key_mode(:atoms!, _copy?), do: :atoms!
+  defp normalize_key_mode(fun, false), do: fun
+  defp normalize_key_mode(fun, true), do: fn key -> fun.(:binary.copy(key)) end
+
+  defp convert_key(str, :strings), do: str
+  defp convert_key(str, :copy), do: :binary.copy(str)
+  defp convert_key(str, :atoms), do: :erlang.binary_to_atom(str, :utf8)
+  defp convert_key(str, :atoms!), do: :erlang.binary_to_existing_atom(str, :utf8)
+  defp convert_key(str, fun), do: fun.(str)
+
+  defp maybe_copy(str, false), do: str
+  defp maybe_copy(str, true), do: :binary.copy(str)
 
   defp finish_decode(<<>>, val), do: {:ok, val}
   defp finish_decode(other, _val), do: {:error, {:unexpected_token, other}}
 
-  defp parse_value(<<?{, rest::binary>>, stk, cfg), do: parse_obj_start(skip_ws(rest), stk, cfg)
-  defp parse_value(<<?[, rest::binary>>, stk, cfg), do: parse_arr_start(skip_ws(rest), stk, cfg)
+  # Match-context-reusing entry and tagless manual continuation stack.
+  defp parse_root(<<r::binary>>, o, p, cfg), do: parse_val(r, o, p, [], cfg)
 
-  defp parse_value(<<?", _::binary>> = bin, stk, {_key_fn, copy?, _objs, _floats} = cfg) do
-    {str, rest} = parse_string!(bin)
-    val = if copy?, do: :binary.copy(str), else: str
-    ret_val(rest, val, stk, cfg)
+  defp ret_val(r, val, _o, p, [], _cfg), do: {val, r, p}
+
+  defp ret_val(r, val, o, p, [a | st], cfg) when is_list(a),
+    do: arr_next(r, o, p, [val | a], st, cfg)
+
+  defp ret_val(r, val, o, p, [n, k, a | st], cfg),
+    do: obj_next(r, o, p, [{k, val} | a], n + 1, st, cfg)
+
+  defp ret_val_bin(<<r::binary>>, val, o, p, st, cfg), do: ret_val(r, val, o, p, st, cfg)
+
+  defp parse_colon_bin(<<r::binary>>, o, p, k, a, n, st, cfg),
+    do: parse_colon(r, o, p, k, a, n, st, cfg)
+
+  # Value dispatcher
+  defp parse_val(<<?", r::binary>>, o, p, st, cfg), do: scan_str(r, o, p + 1, 0, st, cfg)
+  defp parse_val(<<?{, r::binary>>, o, p, st, cfg), do: obj_start(r, o, p + 1, st, cfg)
+  defp parse_val(<<?[, r::binary>>, o, p, st, cfg), do: arr_start(r, o, p + 1, st, cfg)
+  defp parse_val(<<"true", r::binary>>, o, p, st, cfg), do: ret_val(r, true, o, p + 4, st, cfg)
+  defp parse_val(<<"false", r::binary>>, o, p, st, cfg), do: ret_val(r, false, o, p + 5, st, cfg)
+  defp parse_val(<<"null", r::binary>>, o, p, st, cfg), do: ret_val(r, nil, o, p + 4, st, cfg)
+
+  defp parse_val(<<d, r::binary>>, o, p, st, cfg) when d in ?1..?9,
+    do: parse_pos_int(r, d - ?0, 1, o, p, st, cfg)
+
+  defp parse_val(<<?0, r::binary>>, o, p, st, cfg), do: parse_zero(r, o, p, st, cfg)
+
+  defp parse_val(<<?-, ?0, r::binary>>, o, p, st, {_k, _c, _o, :native} = cfg) do
+    {val, after_num, next_p} = NumberParser.parse_neg_zero(r, o, p)
+    ret_val_bin(after_num, val, o, next_p, st, cfg)
   end
 
-  defp parse_value(<<?t, ?r, ?u, ?e, rest::binary>>, stk, cfg), do: ret_val(rest, true, stk, cfg)
-
-  defp parse_value(<<?f, ?a, ?l, ?s, ?e, rest::binary>>, stk, cfg),
-    do: ret_val(rest, false, stk, cfg)
-
-  defp parse_value(<<?n, ?u, ?l, ?l, rest::binary>>, stk, cfg), do: ret_val(rest, nil, stk, cfg)
-
-  defp parse_value(<<?-, ?0, rest::binary>> = bin, stk, {_k, _c, _o, :native} = cfg) do
-    {val, after_num, _pos} = NumberParser.parse_neg_zero(rest, bin, 0)
-    ret_val(after_num, val, stk, cfg)
+  defp parse_val(<<?-, d, r::binary>>, o, p, st, {_k, _c, _o, :native} = cfg) when d in ?1..?9 do
+    {val, after_num, next_p} = NumberParser.parse_neg_int(r, d - ?0, o, p, 2)
+    ret_val_bin(after_num, val, o, next_p, st, cfg)
   end
 
-  defp parse_value(<<?-, d, rest::binary>> = bin, stk, {_k, _c, _o, :native} = cfg)
-       when d in ?1..?9 do
-    {val, after_num, _pos} = NumberParser.parse_neg_int(rest, d - ?0, bin, 0, 2)
-    ret_val(after_num, val, stk, cfg)
+  defp parse_val(<<?-, ?0, r::binary>>, o, p, st, {_k, _c, _o, :decimals} = cfg),
+    do: parse_neg_dec_zero(r, o, p, st, cfg)
+
+  defp parse_val(<<?-, d, r::binary>>, o, p, st, {_k, _c, _o, :decimals} = cfg)
+       when d in ?1..?9,
+       do: parse_neg_dec_int(r, d - ?0, 2, o, p, st, cfg)
+
+  defp parse_val(<<"        ", r::binary>>, o, p, st, cfg), do: parse_val(r, o, p + 8, st, cfg)
+  defp parse_val(<<"    ", r::binary>>, o, p, st, cfg), do: parse_val(r, o, p + 4, st, cfg)
+  defp parse_val(<<"  ", r::binary>>, o, p, st, cfg), do: parse_val(r, o, p + 2, st, cfg)
+
+  defp parse_val(<<ws, r::binary>>, o, p, st, cfg) when ws in [?\s, ?\n, ?\r, ?\t],
+    do: parse_val(r, o, p + 1, st, cfg)
+
+  defp parse_val(<<>>, _o, _p, _st, _cfg), do: throw(:unexpected_end_of_buffer)
+  defp parse_val(other, _o, _p, _st, _cfg), do: throw({:unexpected_token, other})
+
+  # Objects
+  defp obj_start(<<?", r::binary>>, o, p, st, cfg), do: scan_key(r, o, p + 1, 0, [], 0, st, cfg)
+
+  defp obj_start(<<?}, r::binary>>, o, p, st, {_k, _c, :maps, _f} = cfg),
+    do: ret_val(r, %{}, o, p + 1, st, cfg)
+
+  defp obj_start(<<?}, r::binary>>, o, p, st, {_k, _c, :ordered_objects, _f} = cfg),
+    do: ret_val(r, %OrderedObject{values: []}, o, p + 1, st, cfg)
+
+  defp obj_start(<<"\n    ", r::binary>>, o, p, st, cfg), do: obj_start(r, o, p + 5, st, cfg)
+  defp obj_start(<<"\n  ", r::binary>>, o, p, st, cfg), do: obj_start(r, o, p + 3, st, cfg)
+  defp obj_start(<<"    ", r::binary>>, o, p, st, cfg), do: obj_start(r, o, p + 4, st, cfg)
+  defp obj_start(<<"  ", r::binary>>, o, p, st, cfg), do: obj_start(r, o, p + 2, st, cfg)
+
+  defp obj_start(<<ws, r::binary>>, o, p, st, cfg) when ws in [?\s, ?\n, ?\r, ?\t],
+    do: obj_start(r, o, p + 1, st, cfg)
+
+  defp obj_start(<<>>, _o, _p, _st, _cfg), do: throw(:unexpected_end_of_buffer)
+  defp obj_start(other, _o, _p, _st, _cfg), do: throw({:unexpected_token, other})
+
+  defp obj_next_key(<<?", r::binary>>, o, p, a, n, st, cfg),
+    do: scan_key(r, o, p + 1, 0, a, n, st, cfg)
+
+  defp obj_next_key(<<"\n    ", r::binary>>, o, p, a, n, st, cfg),
+    do: obj_next_key(r, o, p + 5, a, n, st, cfg)
+
+  defp obj_next_key(<<"\n  ", r::binary>>, o, p, a, n, st, cfg),
+    do: obj_next_key(r, o, p + 3, a, n, st, cfg)
+
+  defp obj_next_key(<<"    ", r::binary>>, o, p, a, n, st, cfg),
+    do: obj_next_key(r, o, p + 4, a, n, st, cfg)
+
+  defp obj_next_key(<<"  ", r::binary>>, o, p, a, n, st, cfg),
+    do: obj_next_key(r, o, p + 2, a, n, st, cfg)
+
+  defp obj_next_key(<<ws, r::binary>>, o, p, a, n, st, cfg) when ws in [?\s, ?\n, ?\r, ?\t],
+    do: obj_next_key(r, o, p + 1, a, n, st, cfg)
+
+  defp obj_next_key(<<>>, _o, _p, _a, _n, _st, _cfg), do: throw(:unexpected_end_of_buffer)
+  defp obj_next_key(other, _o, _p, _a, _n, _st, _cfg), do: throw({:unexpected_token, other})
+
+  defp parse_colon(<<?:, ?\s, ?", r::binary>>, o, p, k, a, n, st, cfg),
+    do: scan_str(r, o, p + 3, 0, [n, k, a | st], cfg)
+
+  defp parse_colon(<<?:, ?", r::binary>>, o, p, k, a, n, st, cfg),
+    do: scan_str(r, o, p + 2, 0, [n, k, a | st], cfg)
+
+  defp parse_colon(<<?:, ?\s, r::binary>>, o, p, k, a, n, st, cfg),
+    do: parse_val(r, o, p + 2, [n, k, a | st], cfg)
+
+  defp parse_colon(<<?:, r::binary>>, o, p, k, a, n, st, cfg),
+    do: parse_val(r, o, p + 1, [n, k, a | st], cfg)
+
+  defp parse_colon(<<ws, r::binary>>, o, p, k, a, n, st, cfg) when ws in [?\s, ?\n, ?\r, ?\t],
+    do: parse_colon(r, o, p + 1, k, a, n, st, cfg)
+
+  defp parse_colon(<<>>, _o, _p, _k, _a, _n, _st, _cfg), do: throw(:unexpected_end_of_buffer)
+  defp parse_colon(other, _o, _p, _k, _a, _n, _st, _cfg), do: throw({:unexpected_token, other})
+
+  defp obj_next(<<?,, r::binary>>, o, p, a, n, st, cfg),
+    do: obj_next_key(r, o, p + 1, a, n, st, cfg)
+
+  defp obj_next(<<?}, r::binary>>, o, p, a, n, st, {_k, _c, objs, _f} = cfg),
+    do: ret_val(r, finish_obj(a, n, objs), o, p + 1, st, cfg)
+
+  defp obj_next(<<"\n    ", r::binary>>, o, p, a, n, st, cfg),
+    do: obj_next(r, o, p + 5, a, n, st, cfg)
+
+  defp obj_next(<<"\n  ", r::binary>>, o, p, a, n, st, cfg),
+    do: obj_next(r, o, p + 3, a, n, st, cfg)
+
+  defp obj_next(<<"    ", r::binary>>, o, p, a, n, st, cfg),
+    do: obj_next(r, o, p + 4, a, n, st, cfg)
+
+  defp obj_next(<<"  ", r::binary>>, o, p, a, n, st, cfg),
+    do: obj_next(r, o, p + 2, a, n, st, cfg)
+
+  defp obj_next(<<ws, r::binary>>, o, p, a, n, st, cfg) when ws in [?\s, ?\n, ?\r, ?\t],
+    do: obj_next(r, o, p + 1, a, n, st, cfg)
+
+  defp obj_next(<<>>, _o, _p, _a, _n, _st, _cfg), do: throw(:unexpected_end_of_buffer)
+  defp obj_next(other, _o, _p, _a, _n, _st, _cfg), do: throw({:unexpected_token, other})
+
+  defp finish_obj(a, n, :maps) do
+    map = :maps.from_list(a)
+    if map_size(map) == n, do: map, else: :maps.from_list(:lists.reverse(a))
   end
 
-  defp parse_value(<<?0, rest::binary>> = bin, stk, {_k, _c, _o, :native} = cfg) do
-    {val, after_num, _pos} = NumberParser.parse_zero(rest, bin, 0)
-    ret_val(after_num, val, stk, cfg)
+  defp finish_obj(a, _n, :ordered_objects), do: %OrderedObject{values: :lists.reverse(a)}
+
+  # Arrays
+  defp arr_start(<<?], r::binary>>, o, p, st, cfg), do: ret_val(r, [], o, p + 1, st, cfg)
+  defp arr_start(<<?", r::binary>>, o, p, st, cfg), do: scan_str(r, o, p + 1, 0, [[] | st], cfg)
+  defp arr_start(<<?{, r::binary>>, o, p, st, cfg), do: obj_start(r, o, p + 1, [[] | st], cfg)
+  defp arr_start(<<"\n    ", r::binary>>, o, p, st, cfg), do: arr_start(r, o, p + 5, st, cfg)
+  defp arr_start(<<"\n  ", r::binary>>, o, p, st, cfg), do: arr_start(r, o, p + 3, st, cfg)
+  defp arr_start(<<"    ", r::binary>>, o, p, st, cfg), do: arr_start(r, o, p + 4, st, cfg)
+  defp arr_start(<<"  ", r::binary>>, o, p, st, cfg), do: arr_start(r, o, p + 2, st, cfg)
+
+  defp arr_start(<<ws, r::binary>>, o, p, st, cfg) when ws in [?\s, ?\n, ?\r, ?\t],
+    do: arr_start(r, o, p + 1, st, cfg)
+
+  defp arr_start(b, o, p, st, cfg), do: parse_val(b, o, p, [[] | st], cfg)
+
+  defp arr_next(<<?,, r::binary>>, o, p, a, st, cfg), do: parse_val(r, o, p + 1, [a | st], cfg)
+
+  defp arr_next(<<?], r::binary>>, o, p, a, st, cfg),
+    do: ret_val(r, finish_arr(a), o, p + 1, st, cfg)
+
+  defp arr_next(<<"\n    ", r::binary>>, o, p, a, st, cfg), do: arr_next(r, o, p + 5, a, st, cfg)
+  defp arr_next(<<"\n  ", r::binary>>, o, p, a, st, cfg), do: arr_next(r, o, p + 3, a, st, cfg)
+  defp arr_next(<<"    ", r::binary>>, o, p, a, st, cfg), do: arr_next(r, o, p + 4, a, st, cfg)
+  defp arr_next(<<"  ", r::binary>>, o, p, a, st, cfg), do: arr_next(r, o, p + 2, a, st, cfg)
+
+  defp arr_next(<<ws, r::binary>>, o, p, a, st, cfg) when ws in [?\s, ?\n, ?\r, ?\t],
+    do: arr_next(r, o, p + 1, a, st, cfg)
+
+  defp arr_next(<<>>, _o, _p, _a, _st, _cfg), do: throw(:unexpected_end_of_buffer)
+  defp arr_next(other, _o, _p, _a, _st, _cfg), do: throw({:unexpected_token, other})
+
+  defp finish_arr([a]), do: [a]
+  defp finish_arr([b, a]), do: [a, b]
+  defp finish_arr([c, b, a]), do: [a, b, c]
+  defp finish_arr([d, c, b, a]), do: [a, b, c, d]
+  defp finish_arr(acc), do: :lists.reverse(acc)
+
+  # Two-mask 7-byte SWAR object-key scanner (zero :binary.at/2 on unescaped ASCII keys).
+  defp scan_key(<<w::56, r::binary>> = b, o, s, l, a, n, st, cfg) do
+    if (w &&& @high7) == 0 do
+      q_ok = bxor(w, @quot7) + @low7 &&& @high7
+      ok_b = w + @add60_7 &&& bxor(w, @bslh7) + @low7 &&& @high7
+
+      cond do
+        (q_ok &&& ok_b) == @high7 -> scan_key(r, o, s, l + 7, a, n, st, cfg)
+        ok_b == @high7 -> dispatch_hit(b, q_ok, :finish_key_slice, o, s, l, [a, n, st, cfg])
+        true -> scan_key_tail(b, o, s, l, a, n, st, cfg)
+      end
+    else
+      scan_key_tail(b, o, s, l, a, n, st, cfg)
+    end
   end
 
-  defp parse_value(<<d, rest::binary>> = bin, stk, {_k, _c, _o, :native} = cfg)
-       when d in ?1..?9 do
-    {val, after_num, _pos} = NumberParser.parse_pos_int(rest, d - ?0, bin, 0, 1)
-    ret_val(after_num, val, stk, cfg)
+  defp scan_key(b, o, s, l, a, n, st, cfg), do: scan_key_tail(b, o, s, l, a, n, st, cfg)
+
+  defp finish_key_slice(r, o, s, l, a, n, st, {km, _c, _o, _f} = cfg) do
+    parse_colon(r, o, s + l + 1, convert_key(binary_part(o, s, l), km), a, n, st, cfg)
   end
 
-  defp parse_value(<<?-, ?0, rest::binary>> = bin, stk, {_k, _c, _o, :decimals} = cfg) do
-    {val, after_num} = parse_dec_zero(rest, bin, 2)
-    ret_val(after_num, val, stk, cfg)
+  defp scan_key_tail(<<?", r::binary>>, o, s, l, a, n, st, {km, _c, _o, _f} = cfg) do
+    parse_colon(r, o, s + l + 1, convert_key(binary_part(o, s, l), km), a, n, st, cfg)
   end
 
-  defp parse_value(<<?-, d, rest::binary>> = bin, stk, {_k, _c, _o, :decimals} = cfg)
-       when d in ?1..?9 do
-    {val, after_num} = parse_dec_int(rest, bin, 2)
-    ret_val(after_num, val, stk, cfg)
+  defp scan_key_tail(<<?\\, r::binary>>, o, s, l, a, n, st, {km, _c, _o, _f} = cfg) do
+    {raw, after_str, next_p} = StringParser.scan_escaped(r, o, s, l)
+    parse_colon_bin(after_str, o, next_p, convert_key(raw, km), a, n, st, cfg)
   end
 
-  defp parse_value(<<?0, rest::binary>> = bin, stk, {_k, _c, _o, :decimals} = cfg) do
-    {val, after_num} = parse_dec_zero(rest, bin, 1)
-    ret_val(after_num, val, stk, cfg)
+  defp scan_key_tail(<<c, r::binary>>, o, s, l, a, n, st, cfg) when c >= 0x20 and c < 0x80,
+    do: scan_key_tail(r, o, s, l + 1, a, n, st, cfg)
+
+  defp scan_key_tail(<<c, _::binary>> = b, o, s, l, a, n, st, {km, _c, _o, _f} = cfg)
+       when c >= 0x80 do
+    {raw, after_str, next_p} = StringParser.scan_utf8(b, o, s, l)
+    parse_colon_bin(after_str, o, next_p, convert_key(raw, km), a, n, st, cfg)
   end
 
-  defp parse_value(<<d, rest::binary>> = bin, stk, {_k, _c, _o, :decimals} = cfg)
-       when d in ?1..?9 do
-    {val, after_num} = parse_dec_int(rest, bin, 1)
-    ret_val(after_num, val, stk, cfg)
+  defp scan_key_tail(<<>>, _o, _s, _l, _a, _n, _st, _cfg), do: throw(:unexpected_end_of_buffer)
+  defp scan_key_tail(other, _o, _s, _l, _a, _n, _st, _cfg), do: throw({:unexpected_token, other})
+
+  # Two-mask 7-byte SWAR string scanner + in-module 1..4 simple-escape fast path.
+  defp scan_str(<<w::56, r::binary>> = b, o, s, l, st, cfg) do
+    if (w &&& @high7) == 0 do
+      q_ok = bxor(w, @quot7) + @low7 &&& @high7
+      ok_b = w + @add60_7 &&& bxor(w, @bslh7) + @low7 &&& @high7
+
+      cond do
+        (q_ok &&& ok_b) == @high7 -> scan_str(r, o, s, l + 7, st, cfg)
+        ok_b == @high7 -> dispatch_hit(b, q_ok, :finish_str_slice, o, s, l, [st, cfg])
+        true -> scan_str_tail(b, o, s, l, st, cfg)
+      end
+    else
+      scan_str_tail(b, o, s, l, st, cfg)
+    end
   end
 
-  defp parse_value(<<>>, _stk, _cfg), do: throw(:unexpected_end_of_buffer)
-  defp parse_value(other, _stk, _cfg), do: throw({:unexpected_token, other})
+  defp scan_str(b, o, s, l, st, cfg), do: scan_str_tail(b, o, s, l, st, cfg)
 
-  defp parse_dec_zero(<<?., d, rest::binary>>, orig, len) when d in ?0..?9,
-    do: parse_dec_frac(rest, orig, len + 2)
+  defp finish_str_slice(r, o, s, l, st, {_km, copy?, _o, _f} = cfg) do
+    ret_val(r, maybe_copy(binary_part(o, s, l), copy?), o, s + l + 1, st, cfg)
+  end
 
-  defp parse_dec_zero(<<e, rest::binary>>, orig, len) when e in [?e, ?E],
-    do: parse_dec_exp_sign(rest, orig, len + 1)
+  defp scan_str_tail(<<?", r::binary>>, o, s, l, st, {_km, copy?, _o, _f} = cfg) do
+    ret_val(r, maybe_copy(binary_part(o, s, l), copy?), o, s + l + 1, st, cfg)
+  end
 
-  defp parse_dec_zero(rest, _orig, _len), do: {0, rest}
+  defp scan_str_tail(<<?\\, ?/, ?\\, ?/, r::binary>>, o, s, l, st, cfg)
+       when s < @seg_limit and l < @seg_limit do
+    scan_str_esc(r, o, (s + l + 4) <<< 27, s <<< 31 ||| l <<< 4 ||| 8, st, cfg)
+  end
 
-  defp parse_dec_int(<<d, rest::binary>>, orig, len) when d in ?0..?9,
-    do: parse_dec_int(rest, orig, len + 1)
+  defp scan_str_tail(<<?\\, ?/, r::binary>>, o, s, l, st, cfg)
+       when s < @seg_limit and l < @seg_limit do
+    scan_str_esc(r, o, (s + l + 2) <<< 27, s <<< 31 ||| l <<< 4, st, cfg)
+  end
 
-  defp parse_dec_int(<<?., d, rest::binary>>, orig, len) when d in ?0..?9,
-    do: parse_dec_frac(rest, orig, len + 2)
+  defp scan_str_tail(<<?\\, ?n, r::binary>>, o, s, l, st, cfg)
+       when s < @seg_limit and l < @seg_limit do
+    scan_str_esc(r, o, (s + l + 2) <<< 27, s <<< 31 ||| l <<< 4 ||| 1, st, cfg)
+  end
 
-  defp parse_dec_int(<<e, rest::binary>>, orig, len) when e in [?e, ?E],
-    do: parse_dec_exp_sign(rest, orig, len + 1)
+  defp scan_str_tail(<<?\\, ?", r::binary>>, o, s, l, st, cfg)
+       when s < @seg_limit and l < @seg_limit do
+    scan_str_esc(r, o, (s + l + 2) <<< 27, s <<< 31 ||| l <<< 4 ||| 2, st, cfg)
+  end
 
-  defp parse_dec_int(rest, orig, len),
-    do: {:erlang.binary_to_integer(binary_part(orig, 0, len)), rest}
+  defp scan_str_tail(<<?\\, ?\\, r::binary>>, o, s, l, st, cfg)
+       when s < @seg_limit and l < @seg_limit do
+    scan_str_esc(r, o, (s + l + 2) <<< 27, s <<< 31 ||| l <<< 4 ||| 3, st, cfg)
+  end
 
-  defp parse_dec_frac(<<d, rest::binary>>, orig, len) when d in ?0..?9,
-    do: parse_dec_frac(rest, orig, len + 1)
+  defp scan_str_tail(<<?\\, ?t, r::binary>>, o, s, l, st, cfg)
+       when s < @seg_limit and l < @seg_limit do
+    scan_str_esc(r, o, (s + l + 2) <<< 27, s <<< 31 ||| l <<< 4 ||| 4, st, cfg)
+  end
 
-  defp parse_dec_frac(<<e, rest::binary>>, orig, len) when e in [?e, ?E],
-    do: parse_dec_exp_sign(rest, orig, len + 1)
+  defp scan_str_tail(<<?\\, ?r, r::binary>>, o, s, l, st, cfg)
+       when s < @seg_limit and l < @seg_limit do
+    scan_str_esc(r, o, (s + l + 2) <<< 27, s <<< 31 ||| l <<< 4 ||| 5, st, cfg)
+  end
 
-  defp parse_dec_frac(rest, orig, len), do: {parse_decimal!(binary_part(orig, 0, len)), rest}
+  defp scan_str_tail(<<?\\, ?b, r::binary>>, o, s, l, st, cfg)
+       when s < @seg_limit and l < @seg_limit do
+    scan_str_esc(r, o, (s + l + 2) <<< 27, s <<< 31 ||| l <<< 4 ||| 6, st, cfg)
+  end
 
-  defp parse_dec_exp_sign(<<s, d, rest::binary>>, orig, len)
-       when s in [?+, ?-] and d in ?0..?9,
-       do: parse_dec_exp_digits(rest, orig, len + 2)
+  defp scan_str_tail(<<?\\, ?f, r::binary>>, o, s, l, st, cfg)
+       when s < @seg_limit and l < @seg_limit do
+    scan_str_esc(r, o, (s + l + 2) <<< 27, s <<< 31 ||| l <<< 4 ||| 7, st, cfg)
+  end
 
-  defp parse_dec_exp_sign(<<d, rest::binary>>, orig, len) when d in ?0..?9,
-    do: parse_dec_exp_digits(rest, orig, len + 1)
+  defp scan_str_tail(<<?\\, r::binary>>, o, s, l, st, {_km, copy?, _o, _f} = cfg) do
+    {raw, after_str, next_p} = StringParser.scan_escaped(r, o, s, l)
+    ret_val_bin(after_str, maybe_copy(raw, copy?), o, next_p, st, cfg)
+  end
 
-  defp parse_dec_exp_sign(<<>>, _orig, _len), do: throw(:unexpected_end_of_buffer)
+  defp scan_str_tail(<<c, r::binary>>, o, s, l, st, cfg) when c >= 0x20 and c < 0x80,
+    do: scan_str_tail(r, o, s, l + 1, st, cfg)
 
-  defp parse_dec_exp_sign(<<s>>, _orig, _len) when s in [?+, ?-],
+  defp scan_str_tail(<<c, _::binary>> = b, o, s, l, st, {_km, copy?, _o, _f} = cfg)
+       when c >= 0x80 do
+    {raw, after_str, next_p} = StringParser.scan_utf8(b, o, s, l)
+    ret_val_bin(after_str, maybe_copy(raw, copy?), o, next_p, st, cfg)
+  end
+
+  defp scan_str_tail(<<>>, _o, _s, _l, _st, _cfg), do: throw(:unexpected_end_of_buffer)
+  defp scan_str_tail(other, _o, _s, _l, _st, _cfg), do: throw({:unexpected_token, other})
+
+  defp scan_str_esc(<<w::56, r::binary>> = b, o, sl, segs, st, cfg) do
+    if (w &&& @high7) == 0 do
+      q_ok = bxor(w, @quot7) + @low7 &&& @high7
+      ok_b = w + @add60_7 &&& bxor(w, @bslh7) + @low7 &&& @high7
+
+      cond do
+        (q_ok &&& ok_b) == @high7 ->
+          scan_str_esc(r, o, sl + 7, segs, st, cfg)
+
+        ok_b == @high7 ->
+          dispatch_hit(
+            b,
+            q_ok,
+            :finish_str_segs,
+            o,
+            sl >>> 27,
+            sl &&& @seg_mask27,
+            [segs, st, cfg]
+          )
+
+        true ->
+          scan_str_esc_tail(b, o, sl, segs, st, cfg)
+      end
+    else
+      scan_str_esc_tail(b, o, sl, segs, st, cfg)
+    end
+  end
+
+  defp scan_str_esc(b, o, sl, segs, st, cfg), do: scan_str_esc_tail(b, o, sl, segs, st, cfg)
+
+  defp scan_str_esc_tail(<<?", r::binary>>, o, sl, segs, st, cfg) do
+    finish_str_segs(r, o, sl >>> 27, sl &&& @seg_mask27, segs, st, cfg)
+  end
+
+  defp scan_str_esc_tail(<<?\\, ?/, ?\\, ?/, r::binary>>, o, sl, segs, st, cfg),
+    do: push_str_seg(r, o, sl, 4, 8, segs, {st, cfg})
+
+  defp scan_str_esc_tail(<<?\\, ?/, r::binary>>, o, sl, segs, st, cfg),
+    do: push_str_seg(r, o, sl, 2, 0, segs, {st, cfg})
+
+  defp scan_str_esc_tail(<<?\\, ?n, r::binary>>, o, sl, segs, st, cfg),
+    do: push_str_seg(r, o, sl, 2, 1, segs, {st, cfg})
+
+  defp scan_str_esc_tail(<<?\\, ?", r::binary>>, o, sl, segs, st, cfg),
+    do: push_str_seg(r, o, sl, 2, 2, segs, {st, cfg})
+
+  defp scan_str_esc_tail(<<?\\, ?\\, r::binary>>, o, sl, segs, st, cfg),
+    do: push_str_seg(r, o, sl, 2, 3, segs, {st, cfg})
+
+  defp scan_str_esc_tail(<<?\\, ?t, r::binary>>, o, sl, segs, st, cfg),
+    do: push_str_seg(r, o, sl, 2, 4, segs, {st, cfg})
+
+  defp scan_str_esc_tail(<<?\\, ?r, r::binary>>, o, sl, segs, st, cfg),
+    do: push_str_seg(r, o, sl, 2, 5, segs, {st, cfg})
+
+  defp scan_str_esc_tail(<<?\\, ?b, r::binary>>, o, sl, segs, st, cfg),
+    do: push_str_seg(r, o, sl, 2, 6, segs, {st, cfg})
+
+  defp scan_str_esc_tail(<<?\\, ?f, r::binary>>, o, sl, segs, st, cfg),
+    do: push_str_seg(r, o, sl, 2, 7, segs, {st, cfg})
+
+  defp scan_str_esc_tail(<<?\\, r::binary>>, o, sl, segs, st, {_km, copy?, _o, _f} = cfg) do
+    s = sl >>> 27
+    l = sl &&& @seg_mask27
+
+    {raw, after_str, next_p} =
+      StringParser.scan_escaped_acc(r, o, s, l, build_str_segs(segs, o, 0, 0))
+
+    ret_val_bin(after_str, maybe_copy(raw, copy?), o, next_p, st, cfg)
+  end
+
+  defp scan_str_esc_tail(<<c, r::binary>>, o, sl, segs, st, cfg) when c >= 0x20 and c < 0x80,
+    do: scan_str_esc_tail(r, o, sl + 1, segs, st, cfg)
+
+  defp scan_str_esc_tail(<<c, _::binary>> = b, o, sl, segs, st, {_km, copy?, _o, _f} = cfg)
+       when c >= 0x80 do
+    s = sl >>> 27
+    l = sl &&& @seg_mask27
+
+    {raw, after_str, next_p} =
+      StringParser.scan_escaped_utf8(b, o, s, l, build_str_segs(segs, o, 0, 0))
+
+    ret_val_bin(after_str, maybe_copy(raw, copy?), o, next_p, st, cfg)
+  end
+
+  defp scan_str_esc_tail(<<>>, _o, _sl, _segs, _st, _cfg), do: throw(:unexpected_end_of_buffer)
+  defp scan_str_esc_tail(other, _o, _sl, _segs, _st, _cfg), do: throw({:unexpected_token, other})
+
+  defp push_str_seg(r, o, sl, adv, idx, segs, {st, cfg}) do
+    s = sl >>> 27
+    l = sl &&& @seg_mask27
+
+    if s < @seg_limit and l < @seg_limit do
+      f = s <<< 31 ||| l <<< 4 ||| idx
+
+      case segs do
+        f1 when is_integer(f1) ->
+          scan_str_esc(r, o, (s + l + adv) <<< 27, [f | f1], st, cfg)
+
+        [f2 | f1] when is_integer(f1) ->
+          scan_str_esc(r, o, (s + l + adv) <<< 27, [f, f2 | f1], st, cfg)
+
+        [f3, f2 | f1] when is_integer(f1) ->
+          scan_str_esc(r, o, (s + l + adv) <<< 27, [f, f3, f2 | f1], st, cfg)
+
+        _ ->
+          overflow_str_seg(r, o, s, l, adv, idx, segs, {st, cfg})
+      end
+    else
+      overflow_str_seg(r, o, s, l, adv, idx, segs, {st, cfg})
+    end
+  end
+
+  defp overflow_str_seg(r, o, s, l, adv, idx, segs, {st, cfg}) do
+    acc = <<build_str_segs(segs, o, s, l)::binary, elem(@seg_esc_lit, idx)::binary>>
+    {raw, after_str, next_p} = StringParser.scan_escaped_scan(r, o, s + l + adv, acc)
+    {_km, copy?, _o, _f} = cfg
+    ret_val_bin(after_str, maybe_copy(raw, copy?), o, next_p, st, cfg)
+  end
+
+  defp finish_str_segs(r, o, s, l, segs, st, cfg) do
+    # build_str_segs constructs a fresh binary (zero sub-binary reference into orig).
+    ret_val(r, build_str_segs(segs, o, s, l), o, s + l + 1, st, cfg)
+  end
+
+  defp seg_p(o, f), do: binary_part(o, f >>> 31, f >>> 4 &&& @seg_mask27)
+  defp seg_e(f), do: elem(@seg_esc_lit, f &&& 15)
+
+  defp build_str_segs(f1, o, s, l) when is_integer(f1),
+    do: <<seg_p(o, f1)::binary, seg_e(f1)::binary, binary_part(o, s, l)::binary>>
+
+  defp build_str_segs([f2 | f1], o, s, l) when is_integer(f1) do
+    <<seg_p(o, f1)::binary, seg_e(f1)::binary, seg_p(o, f2)::binary, seg_e(f2)::binary,
+      binary_part(o, s, l)::binary>>
+  end
+
+  defp build_str_segs([f3, f2 | f1], o, s, l) when is_integer(f1) do
+    <<seg_p(o, f1)::binary, seg_e(f1)::binary, seg_p(o, f2)::binary, seg_e(f2)::binary,
+      seg_p(o, f3)::binary, seg_e(f3)::binary, binary_part(o, s, l)::binary>>
+  end
+
+  defp build_str_segs([f4, f3, f2 | f1], o, s, l) do
+    <<seg_p(o, f1)::binary, seg_e(f1)::binary, seg_p(o, f2)::binary, seg_e(f2)::binary,
+      seg_p(o, f3)::binary, seg_e(f3)::binary, seg_p(o, f4)::binary, seg_e(f4)::binary,
+      binary_part(o, s, l)::binary>>
+  end
+
+  # Numbers (:native and :decimals with fast direct %Decimal{} construction)
+  defp parse_zero(<<e, r::binary>>, o, p, st, {_k, _c, _o, :native} = cfg) when e in [?e, ?E] do
+    {val, after_num, next_p} = NumberParser.parse_int_exp(r, o, p, 1, e)
+    ret_val_bin(after_num, val, o, next_p, st, cfg)
+  end
+
+  defp parse_zero(<<?., d, r::binary>>, o, p, st, {_k, _c, _o, :native} = cfg) when d in ?0..?9,
+    do: parse_frac(r, d - ?0, 1, o, p, 3, st, cfg)
+
+  defp parse_zero(<<e, r::binary>>, o, p, st, {_k, _c, _o, :decimals} = cfg) when e in [?e, ?E],
+    do: parse_dec_exp_sign(r, o, p, 2, st, cfg)
+
+  defp parse_zero(<<?., d, r::binary>>, o, p, st, {_k, _c, _o, :decimals} = cfg)
+       when d in ?0..?9,
+       do: parse_dec_frac_fast(r, d - ?0, 1, o, p, 3, st, cfg)
+
+  defp parse_zero(r, o, p, st, cfg), do: ret_val(r, 0, o, p + 1, st, cfg)
+
+  defp parse_pos_int(<<d, r::binary>>, acc, l, o, s, st, cfg) when d in ?0..?9 and l < 18,
+    do: parse_pos_int(r, acc * 10 + (d - ?0), l + 1, o, s, st, cfg)
+
+  defp parse_pos_int(<<d, r::binary>>, _acc, l, o, s, st, {_k, _c, _o, :native} = cfg)
+       when d in ?0..?9 do
+    {val, after_num, next_p} = NumberParser.parse_big_int(r, o, s, l + 1)
+    ret_val_bin(after_num, val, o, next_p, st, cfg)
+  end
+
+  defp parse_pos_int(<<d, r::binary>>, _acc, l, o, s, st, {_k, _c, _o, :decimals} = cfg)
+       when d in ?0..?9,
+       do: parse_dec_int(r, o, s, l + 1, st, cfg)
+
+  defp parse_pos_int(<<e, r::binary>>, _acc, l, o, s, st, {_k, _c, _o, :native} = cfg)
+       when e in [?e, ?E] do
+    {val, after_num, next_p} = NumberParser.parse_int_exp(r, o, s, l, e)
+    ret_val_bin(after_num, val, o, next_p, st, cfg)
+  end
+
+  defp parse_pos_int(<<?., d, r::binary>>, acc, l, o, s, st, {_k, _c, _o, :native} = cfg)
+       when d in ?0..?9 and acc <= 900_719_925_474_099,
+       do: parse_frac(r, acc * 10 + (d - ?0), 1, o, s, l + 2, st, cfg)
+
+  defp parse_pos_int(<<?., d, r::binary>>, _acc, l, o, s, st, {_k, _c, _o, :native} = cfg)
+       when d in ?0..?9 do
+    {val, after_num, next_p} = NumberParser.parse_frac(r, o, s, l + 2)
+    ret_val_bin(after_num, val, o, next_p, st, cfg)
+  end
+
+  defp parse_pos_int(<<e, r::binary>>, _acc, l, o, s, st, {_k, _c, _o, :decimals} = cfg)
+       when e in [?e, ?E],
+       do: parse_dec_exp_sign(r, o, s, l + 1, st, cfg)
+
+  defp parse_pos_int(<<?., d, r::binary>>, acc, l, o, s, st, {_k, _c, _o, :decimals} = cfg)
+       when d in ?0..?9 and l < 17,
+       do: parse_dec_frac_fast(r, acc * 10 + (d - ?0), 1, o, s, l + 2, st, cfg)
+
+  defp parse_pos_int(<<?., d, r::binary>>, _acc, l, o, s, st, {_k, _c, _o, :decimals} = cfg)
+       when d in ?0..?9,
+       do: parse_dec_frac(r, o, s, l + 2, st, cfg)
+
+  defp parse_pos_int(r, acc, l, o, s, st, cfg), do: ret_val(r, acc, o, s + l, st, cfg)
+
+  defp parse_frac(<<d, r::binary>>, acc, frac, o, s, l, st, cfg)
+       when d in ?0..?9 and acc <= 900_719_925_474_099 and frac < 22,
+       do: parse_frac(r, acc * 10 + (d - ?0), frac + 1, o, s, l + 1, st, cfg)
+
+  defp parse_frac(<<d, r::binary>>, _acc, _frac, o, s, l, st, cfg) when d in ?0..?9 do
+    {val, after_num, next_p} = NumberParser.parse_frac(r, o, s, l + 1)
+    ret_val_bin(after_num, val, o, next_p, st, cfg)
+  end
+
+  defp parse_frac(<<e, r::binary>>, _acc, _frac, o, s, l, st, cfg) when e in [?e, ?E] do
+    {val, after_num, next_p} = NumberParser.parse_exp_sign(r, o, s, l + 1)
+    ret_val_bin(after_num, val, o, next_p, st, cfg)
+  end
+
+  defp parse_frac(r, acc, frac, o, s, l, st, cfg) do
+    val =
+      if acc <= 9_007_199_254_740_992,
+        do: acc / elem(@pow10, frac),
+        else: NumberParser.parse_float!(binary_part(o, s, l))
+
+    ret_val(r, val, o, s + l, st, cfg)
+  end
+
+  # :decimals fast path (direct %Decimal{} for <= 18 digits without exponent)
+  defp parse_neg_dec_zero(<<e, r::binary>>, o, s, st, cfg) when e in [?e, ?E],
+    do: parse_dec_exp_sign(r, o, s, 3, st, cfg)
+
+  defp parse_neg_dec_zero(<<?., d, r::binary>>, o, s, st, cfg) when d in ?0..?9,
+    do: parse_dec_frac_fast(r, d - ?0, -1, o, s, 4, st, cfg)
+
+  defp parse_neg_dec_zero(r, o, s, st, cfg), do: ret_val(r, 0, o, s + 2, st, cfg)
+
+  defp parse_neg_dec_int(<<d, r::binary>>, acc, l, o, s, st, cfg) when d in ?0..?9 and l < 18,
+    do: parse_neg_dec_int(r, acc * 10 + (d - ?0), l + 1, o, s, st, cfg)
+
+  defp parse_neg_dec_int(<<d, r::binary>>, _acc, l, o, s, st, cfg) when d in ?0..?9,
+    do: parse_dec_int(r, o, s, l + 1, st, cfg)
+
+  defp parse_neg_dec_int(<<e, r::binary>>, _acc, l, o, s, st, cfg) when e in [?e, ?E],
+    do: parse_dec_exp_sign(r, o, s, l + 1, st, cfg)
+
+  defp parse_neg_dec_int(<<?., d, r::binary>>, acc, l, o, s, st, cfg)
+       when d in ?0..?9 and l < 18,
+       do: parse_dec_frac_fast(r, acc * 10 + (d - ?0), -1, o, s, l + 2, st, cfg)
+
+  defp parse_neg_dec_int(<<?., d, r::binary>>, _acc, l, o, s, st, cfg) when d in ?0..?9,
+    do: parse_dec_frac(r, o, s, l + 2, st, cfg)
+
+  defp parse_neg_dec_int(r, acc, l, o, s, st, cfg), do: ret_val(r, -acc, o, s + l, st, cfg)
+
+  defp parse_dec_frac_fast(<<d, r::binary>>, acc, sf, o, s, l, st, cfg)
+       when d in ?0..?9 and l < 18 do
+    next_sf = if sf > 0, do: sf + 1, else: sf - 1
+    parse_dec_frac_fast(r, acc * 10 + (d - ?0), next_sf, o, s, l + 1, st, cfg)
+  end
+
+  defp parse_dec_frac_fast(<<d, r::binary>>, _acc, _sf, o, s, l, st, cfg) when d in ?0..?9,
+    do: parse_dec_frac(r, o, s, l + 1, st, cfg)
+
+  defp parse_dec_frac_fast(<<e, r::binary>>, _acc, _sf, o, s, l, st, cfg) when e in [?e, ?E],
+    do: parse_dec_exp_sign(r, o, s, l + 1, st, cfg)
+
+  defp parse_dec_frac_fast(r, acc, sf, o, s, l, st, cfg) when sf > 0,
+    do: ret_val(r, make_decimal(1, acc, -sf), o, s + l, st, cfg)
+
+  defp parse_dec_frac_fast(r, acc, sf, o, s, l, st, cfg),
+    do: ret_val(r, make_decimal(-1, acc, sf), o, s + l, st, cfg)
+
+  defp parse_dec_int(<<d, r::binary>>, o, s, l, st, cfg) when d in ?0..?9,
+    do: parse_dec_int(r, o, s, l + 1, st, cfg)
+
+  defp parse_dec_int(<<e, r::binary>>, o, s, l, st, cfg) when e in [?e, ?E],
+    do: parse_dec_exp_sign(r, o, s, l + 1, st, cfg)
+
+  defp parse_dec_int(<<?., d, r::binary>>, o, s, l, st, cfg) when d in ?0..?9,
+    do: parse_dec_frac(r, o, s, l + 2, st, cfg)
+
+  defp parse_dec_int(r, o, s, l, st, cfg),
+    do: ret_val(r, :erlang.binary_to_integer(binary_part(o, s, l)), o, s + l, st, cfg)
+
+  defp parse_dec_frac(<<d, r::binary>>, o, s, l, st, cfg) when d in ?0..?9,
+    do: parse_dec_frac(r, o, s, l + 1, st, cfg)
+
+  defp parse_dec_frac(<<e, r::binary>>, o, s, l, st, cfg) when e in [?e, ?E],
+    do: parse_dec_exp_sign(r, o, s, l + 1, st, cfg)
+
+  defp parse_dec_frac(r, o, s, l, st, cfg),
+    do: ret_val(r, parse_decimal!(binary_part(o, s, l)), o, s + l, st, cfg)
+
+  defp parse_dec_exp_sign(<<sg, d, r::binary>>, o, s, l, st, cfg)
+       when sg in [?+, ?-] and d in ?0..?9,
+       do: parse_dec_exp_digits(r, o, s, l + 2, st, cfg)
+
+  defp parse_dec_exp_sign(<<d, r::binary>>, o, s, l, st, cfg) when d in ?0..?9,
+    do: parse_dec_exp_digits(r, o, s, l + 1, st, cfg)
+
+  defp parse_dec_exp_sign(<<>>, _o, _s, _l, _st, _cfg), do: throw(:unexpected_end_of_buffer)
+
+  defp parse_dec_exp_sign(<<sg>>, _o, _s, _l, _st, _cfg) when sg in [?+, ?-],
     do: throw(:unexpected_end_of_buffer)
 
-  defp parse_dec_exp_sign(other, _orig, _len), do: throw({:unexpected_token, other})
+  defp parse_dec_exp_sign(other, _o, _s, _l, _st, _cfg), do: throw({:unexpected_token, other})
 
-  defp parse_dec_exp_digits(<<d, rest::binary>>, orig, len) when d in ?0..?9,
-    do: parse_dec_exp_digits(rest, orig, len + 1)
+  defp parse_dec_exp_digits(<<d, r::binary>>, o, s, l, st, cfg) when d in ?0..?9,
+    do: parse_dec_exp_digits(r, o, s, l + 1, st, cfg)
 
-  defp parse_dec_exp_digits(rest, orig, len),
-    do: {parse_decimal!(binary_part(orig, 0, len)), rest}
+  defp parse_dec_exp_digits(r, o, s, l, st, cfg),
+    do: ret_val(r, parse_decimal!(binary_part(o, s, l)), o, s + l, st, cfg)
 
   if Code.ensure_loaded?(Decimal) do
+    defp make_decimal(sign, coef, exp), do: %Decimal{sign: sign, coef: coef, exp: exp}
+
     defp parse_decimal!(num_bin) do
       Decimal.new(num_bin)
     rescue
       Decimal.Error -> throw({:unexpected_token, num_bin})
     end
   else
+    defp make_decimal(_sign, _coef, _exp), do: throw(:unexpected_end_of_buffer)
     defp parse_decimal!(num_bin), do: throw({:unexpected_token, num_bin})
   end
 
-  defp parse_obj_start(<<?}, rest::binary>>, stk, {_k, _c, :maps, _f} = cfg),
-    do: ret_val(rest, %{}, stk, cfg)
+  defp skip_trailing_ws(<<ws, r::binary>>) when ws in [?\s, ?\n, ?\r, ?\t],
+    do: skip_trailing_ws(r)
 
-  defp parse_obj_start(<<?}, rest::binary>>, stk, {_k, _c, :ordered_objects, _f} = cfg),
-    do: ret_val(rest, OrderedObject.new([]), stk, cfg)
+  defp skip_trailing_ws(rest), do: rest
 
-  defp parse_obj_start(bin, stk, cfg), do: parse_obj_key(bin, [], stk, cfg)
-
-  defp parse_obj_key(<<?", _::binary>> = bin, acc, stk, {key_fn, _c, _o, _f} = cfg) do
-    {raw_key, rest} = parse_string!(bin)
-    key = key_fn.(raw_key)
-    parse_colon(skip_ws(rest), key, acc, stk, cfg)
-  end
-
-  defp parse_obj_key(<<>>, _acc, _stk, _cfg), do: throw(:unexpected_end_of_buffer)
-  defp parse_obj_key(other, _acc, _stk, _cfg), do: throw({:unexpected_token, other})
-
-  defp parse_colon(<<?:, rest::binary>>, key, acc, stk, cfg) do
-    parse_value(skip_ws(rest), [:obj, key, acc | stk], cfg)
-  end
-
-  defp parse_colon(<<>>, _key, _acc, _stk, _cfg), do: throw(:unexpected_end_of_buffer)
-  defp parse_colon(other, _key, _acc, _stk, _cfg), do: throw({:unexpected_token, other})
-
-  defp parse_obj_rest(<<?,, rest::binary>>, acc, stk, cfg) do
-    parse_obj_key(skip_ws(rest), acc, stk, cfg)
-  end
-
-  defp parse_obj_rest(<<?}, rest::binary>>, acc, stk, {_k, _c, :maps, _f} = cfg) do
-    ret_val(rest, :maps.from_list(:lists.reverse(acc)), stk, cfg)
-  end
-
-  defp parse_obj_rest(<<?}, rest::binary>>, acc, stk, {_k, _c, :ordered_objects, _f} = cfg) do
-    ret_val(rest, OrderedObject.new(:lists.reverse(acc)), stk, cfg)
-  end
-
-  defp parse_obj_rest(<<>>, _acc, _stk, _cfg), do: throw(:unexpected_end_of_buffer)
-  defp parse_obj_rest(other, _acc, _stk, _cfg), do: throw({:unexpected_token, other})
-
-  defp parse_arr_start(<<?], rest::binary>>, stk, cfg), do: ret_val(rest, [], stk, cfg)
-  defp parse_arr_start(bin, stk, cfg), do: parse_value(bin, [:arr, [] | stk], cfg)
-
-  defp parse_arr_rest(<<?,, rest::binary>>, acc, stk, cfg) do
-    parse_value(skip_ws(rest), [:arr, acc | stk], cfg)
-  end
-
-  defp parse_arr_rest(<<?], rest::binary>>, acc, stk, cfg) do
-    ret_val(rest, :lists.reverse(acc), stk, cfg)
-  end
-
-  defp parse_arr_rest(<<>>, _acc, _stk, _cfg), do: throw(:unexpected_end_of_buffer)
-  defp parse_arr_rest(other, _acc, _stk, _cfg), do: throw({:unexpected_token, other})
-
-  defp ret_val(rest, val, [], _cfg), do: {val, rest}
-
-  defp ret_val(rest, val, [:obj, key, acc | stk], cfg) do
-    parse_obj_rest(skip_ws(rest), [{key, val} | acc], stk, cfg)
-  end
-
-  defp ret_val(rest, val, [:arr, acc | stk], cfg) do
-    parse_arr_rest(skip_ws(rest), [val | acc], stk, cfg)
-  end
-
-  defp parse_string!(bin) do
-    case Parser.parse_string(bin) do
-      {:ok, str, rest} -> {str, rest}
-      {:error, reason} -> throw(reason)
-    end
-  end
-
-  defp skip_ws(<<ws, rest::binary>>) when ws in [?\s, ?\n, ?\r, ?\t], do: skip_ws(rest)
-  defp skip_ws(rest), do: rest
-
-  defp format_charlist_result({:error, {:unexpected_token, bin}}) when is_binary(bin) do
-    {:error, {:unexpected_token, to_charlist(bin)}}
-  end
+  defp format_charlist_result({:error, {:unexpected_token, bin}}) when is_binary(bin),
+    do: {:error, {:unexpected_token, to_charlist(bin)}}
 
   defp format_charlist_result(other), do: other
 

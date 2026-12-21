@@ -143,39 +143,38 @@ defmodule ExJSON.Helpers do
   end
 
   defp build_default_iodata(kv_vars, cc_var) do
-    parts =
-      kv_vars
-      |> Enum.with_index()
-      |> Enum.flat_map(fn {{key, var}, idx} ->
-        sep = if idx == 0, do: "{", else: ","
-        {:ok, encoded_key} = EncoderHelpers.encode_string(Atom.to_string(key))
-        prefix = sep <> encoded_key <> ":"
-        [prefix, quote(do: EncoderHelpers.encode_iodata_value(unquote(var), unquote(cc_var)))]
-      end)
-
-    parts ++ [?}]
+    kv_vars
+    |> Enum.with_index()
+    |> Enum.flat_map(fn {{key, var}, idx} ->
+      sep = if idx == 0, do: "{", else: ","
+      {:ok, encoded_key} = EncoderHelpers.encode_string(Atom.to_string(key))
+      prefix = sep <> encoded_key <> ":"
+      [prefix, quote(do: EncoderHelpers.encode_iodata(unquote(var), unquote(cc_var)))]
+    end)
+    |> close_improper_brace()
   end
 
   defp build_opts_iodata(kv_vars, opts_var) do
-    parts =
-      kv_vars
-      |> Enum.with_index()
-      |> Enum.flat_map(fn {{key, var}, idx} ->
-        sep = if idx == 0, do: "{", else: ","
-        key_str = Atom.to_string(key)
+    kv_vars
+    |> Enum.with_index()
+    |> Enum.flat_map(fn {{key, var}, idx} ->
+      sep = if idx == 0, do: "{", else: ","
+      key_str = Atom.to_string(key)
 
-        key_parts =
-          if all_escape_safe_ascii?(key_str) do
-            ["#{sep}\"#{key_str}\":"]
-          else
-            [sep, quote(do: EncoderOptions.encode_key(unquote(key_str), unquote(opts_var))), ?:]
-          end
+      key_parts =
+        if all_escape_safe_ascii?(key_str) do
+          ["#{sep}\"#{key_str}\":"]
+        else
+          [sep, quote(do: EncoderOptions.encode_key(unquote(key_str), unquote(opts_var))), ?:]
+        end
 
-        key_parts ++ [quote(do: EncoderOptions.encode_value(unquote(var), unquote(opts_var)))]
-      end)
-
-    parts ++ [?}]
+      key_parts ++ [quote(do: EncoderOptions.encode_value(unquote(var), unquote(opts_var)))]
+    end)
+    |> close_improper_brace()
   end
+
+  defp close_improper_brace([last]), do: [{:|, [], [last, "}"]}]
+  defp close_improper_brace([head | tail]), do: [head | close_improper_brace(tail)]
 
   defp all_escape_safe_ascii?(<<c, rest::binary>>)
        when c >= 0x20 and c < 0x7F and c != ?" and c != ?\\ and c != ?/ and c != ?<,

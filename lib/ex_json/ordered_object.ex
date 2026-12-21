@@ -107,6 +107,9 @@ end
 defimpl ExJSON.Encoder.Iodata, for: ExJSON.OrderedObject do
   def encode_iodata(%{values: []}, _opts), do: "{}"
 
+  def encode_iodata(%{values: values}, {:default, cc}),
+    do: ExJSON.Encoder.Helpers.encode_pairs_default(values, cc)
+
   def encode_iodata(%{values: values}, :default),
     do: ExJSON.Encoder.Helpers.encode_pairs_default(values)
 

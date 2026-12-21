@@ -25,7 +25,7 @@ defmodule ExJSON do
           {:escape, escape_opt()}
           | {:maps, maps_opt()}
           | {:pretty, boolean() | Formatter.opts()}
-  @type keys_opt :: :strings | :atoms | :atoms! | (String.t() -> term())
+  @type keys_opt :: :strings | :copy | :atoms | :atoms! | (String.t() -> term())
   @type strings_opt :: :reference | :copy
   @type objects_opt :: :maps | :ordered_objects
   @type floats_opt :: :native | :decimals
@@ -111,8 +111,9 @@ defmodule ExJSON do
 
   ## Options
 
-    * `:keys` - `:strings` (default), `:atoms`, `:atoms!`, or a 1-arity function transforming each
-      object key string. Avoid `:atoms` on untrusted input because atoms are not garbage collected.
+    * `:keys` - `:strings` (default), `:copy` (copies object keys without copying string values),
+      `:atoms`, `:atoms!`, or a 1-arity function transforming each object key string. Avoid
+      `:atoms` on untrusted input because atoms are not garbage collected.
     * `:strings` - `:reference` (default) or `:copy` (copies decoded strings so they do not retain
       references to the original input binary).
     * `:objects` - `:maps` (default) or `:ordered_objects` (returns `ExJSON.OrderedObject` structs

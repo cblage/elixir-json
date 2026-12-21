@@ -10,12 +10,14 @@ All notable changes to `json` (`ExJSON`) are documented in this file.
 - Raised the minimum supported Elixir version to `~> 1.15`.
 - Removed legacy Elixir 0.13 `HashDict` and `Record` implementations of `ExJSON.Encoder`.
 - Encoded `Date`, `Time`, `NaiveDateTime`, `DateTime`, and optional `Decimal` structs as JSON strings (`ISO 8601` and `Decimal.to_string(value, :normal)`) instead of dumping internal struct fields via the `Any` fallback.
+- Raised `Protocol.UndefinedError` on structs that do not implement or `@derive ExJSON.Encoder` (matching `Jason` and preventing accidental serialization of internal struct fields such as Ecto `__meta__`).
+- Quoted non-string map keys (`%{1 => "a"}`, `%{nil => 1}`, `%{true => 1}`) as valid RFC 7159 JSON strings via `Atom.to_string/1`, `Integer.to_string/1`, or `String.Chars.to_string/1` instead of emitting unquoted tokens.
 
 ### Added
 
 - Added `ExJSON.encode_to_iodata/1,2` and `ExJSON.encode_to_iodata!/1,2` returning validated JSON iodata without intermediate binary flattening.
 - Added `/2` options APIs across `ExJSON.encode/2`, `ExJSON.encode!/2`, `ExJSON.encode_to_iodata/2`, and `ExJSON.encode_to_iodata!/2` supporting `:escape` (`:json`, `:html_safe`, `:javascript_safe`, `:unicode_safe`), `:maps` (`:naive`, `:strict`), and `:pretty` (`false`, `true`, or `ExJSON.Formatter` options).
-- Added `/2` options APIs across `ExJSON.decode/2` and `ExJSON.decode!/2` supporting `:keys` (`:strings`, `:atoms`, `:atoms!`, or a 1-arity function), `:strings` (`:reference`, `:copy`), `:objects` (`:maps`, `:ordered_objects`), and `:floats` (`:native`, `:decimals`).
+- Added `/2` options APIs across `ExJSON.decode/2` and `ExJSON.decode!/2` supporting `:keys` (`:strings`, `:copy`, `:atoms`, `:atoms!`, or a 1-arity function), `:strings` (`:reference`, `:copy`), `:objects` (`:maps`, `:ordered_objects`), and `:floats` (`:native`, `:decimals`).
 - Added `@derive ExJSON.Encoder` (with `:only` and `:except` options and `Protocol.derive/3` support) to omit `:__struct__`, pre-encode static field keys at compile time, and propagate encoding options into struct values.
 - Added `ExJSON.Formatter` (`pretty_print/2`, `pretty_print_to_iodata/2`, `minimize/2`, `minimize_to_iodata/2`) for binaries and iodata.
 - Added `ExJSON.Fragment` (`new/1`) to inject pre-encoded JSON binaries, iodata, or option-aware encoder functions without decoding and re-encoding.
@@ -29,7 +31,8 @@ All notable changes to `json` (`ExJSON`) are documented in this file.
 ### Performance and Compliance
 
 - Rebuilt the decoder in `ExJSON.Parser` and `ExJSON.Parser.String` using a tagless manual continuation stack, borrow-free 56-bit SWAR string scanning, packed-fixnum escape batching, lazy per-string UTF-8 validation, and Clinger exact binary64 decimal parsing.
-- Rebuilt the encoder in `ExJSON.Encoder.Helpers` with forward iodata construction, `0..255` integer literal tables, tail-recursive `:maps.iterator/1` map encoding, and borrow-free SWAR ASCII and UTF-8 string escaping with on-the-fly UTF-8 validation.
+- Rebuilt the encoder across `ExJSON.Encoder.Helpers` and `encode*/2` with forward iodata construction, `0..255` integer literal tables, coalesced map separators, direct built-in struct fast paths, injective homogeneous-key `maps: :strict` checks, and borrow-free SWAR string escaping with on-the-fly UTF-8 validation.
+- Rebuilt `decode/2` and `decode!/2` options parsing with two-mask 7-byte SWAR string scanning, match-context reuse, packed-fixnum simple-escape batching, and direct `%Decimal{}` construction, and rebuilt `ExJSON.Formatter` with zero-closure forward iodata and precomputed indent literals.
 - Enforced strict RFC 7159 and ECMA-404 compliance across control characters, UTF-8 sequences, UTF-16 surrogate pairs, numbers, leading zeros, container delimiters, duplicate keys (last-key-wins), and malformed charlists.
 
 ## 1.4.1 and Earlier

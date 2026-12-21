@@ -80,6 +80,85 @@ defmodule ExJSON.DecodeOptionsTest do
       for key <- Map.keys(custom_copied) do
         assert :binary.referenced_byte_size(key) == byte_size(key)
       end
+
+      keys_only_copied = ExJSON.decode!(big_json, keys: :copy)
+      assert keys_only_copied == ref_decoded
+
+      for key <- Map.keys(keys_only_copied) do
+        assert :binary.referenced_byte_size(key) == byte_size(key)
+      end
+
+      assert :binary.referenced_byte_size(keys_only_copied[long_key]) >= 10_000
+    end
+
+    test "handles SWAR string boundaries, pretty whitespace, UTF-8 keys/values, and Clinger floats" do
+      pretty = """
+      {
+          "short": "ok",
+          "long_key_past_seven": "long_value_past_seven_bytes_here",
+          "escaped_key\\n1": "line1\\nline2",
+          "café_key": "héllo 🌍",
+          "nums": [0, 0.5, 0e1, 123, 1e2, 900719925474099.5, 9007199254740992.5, 12345678901234567890, -0, -42, -1.5],
+          "dup": 1,
+          "dup": 2,
+          "empty_ws": {   },
+          "empty_arr_ws": [   ]
+      }
+      """
+
+      expected = ExJSON.decode!(pretty)
+      assert ExJSON.decode!(pretty, keys: :copy) == expected
+      assert ExJSON.decode!(pretty, strings: :copy) == expected
+      assert ExJSON.decode!(pretty, keys: &String.upcase/1)["DUP"] == 2
+      assert ExJSON.decode!(pretty, floats: :native) == expected
+
+      esc_json = ~S({
+        "url": "https:\/\/media0.giphy.com\/media\/abc\/giphy.gif",
+        "all": "a\/b\nc\"d\\e\tf\rg\bh\fi",
+        "five": "1\n2\n3\n4\n5\n6",
+        "esc_u": "a\/b\u00e9",
+        "esc_utf8": "a\/b café",
+        "arr2": [1, 2],
+        "arr3": [1, 2, 3],
+        "arr4": [1, 2, 3, 4]
+      })
+
+      esc_expected = ExJSON.decode!(esc_json)
+      assert ExJSON.decode!(esc_json, keys: :copy) == esc_expected
+      assert ExJSON.decode!(esc_json, strings: :copy) == esc_expected
+      assert ExJSON.decode!(esc_json, keys: :atoms) == Jason.decode!(esc_json, keys: :atoms)
+
+      dec_json =
+        ~S([0, -0, 0.0, -0.0, -0.5, -42, -12345678901234567890, -12345678901234567890.5, 123456789012345678.5, 0e2, -0e2, 1e2, 1.5e-2, 1.5e+2])
+
+      assert ExJSON.decode!(dec_json, floats: :decimals) == [
+               0,
+               0,
+               Decimal.new("0.0"),
+               Decimal.new("-0.0"),
+               Decimal.new("-0.5"),
+               -42,
+               -12_345_678_901_234_567_890,
+               Decimal.new("-12345678901234567890.5"),
+               Decimal.new("123456789012345678.5"),
+               Decimal.new("0e2"),
+               Decimal.new("-0e2"),
+               Decimal.new("1e2"),
+               Decimal.new("1.5e-2"),
+               Decimal.new("1.5e+2")
+             ]
+
+      for bad_dec <- ["1e", "1e+", "1ex", "-0e", "-0e-", "-1e+x"] do
+        assert {:error, _} = ExJSON.decode(bad_dec, floats: :decimals)
+      end
+
+      assert {:error, :unexpected_end_of_buffer} = ExJSON.decode("\"a\\nb", strings: :copy)
+
+      assert {:error, {:unexpected_token, _}} =
+               ExJSON.decode(<<"\"a\\n", 0x01, "\"">>, strings: :copy)
+
+      assert {:error, {:unexpected_token, _}} =
+               ExJSON.decode(<<"{\"", 0x01, "\":1}">>, keys: :copy)
     end
   end
 

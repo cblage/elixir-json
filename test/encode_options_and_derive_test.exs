@@ -162,13 +162,24 @@ defmodule ExJSON.EncodeOptionsAndDeriveTest do
       assert ExJSON.encode!(%{}, escape: :html_safe) == "{}"
       assert ExJSON.encode!([], escape: :html_safe) == "[]"
       assert ExJSON.encode!([{:a, 1}, "x/y"], escape: :html_safe) == ~S([["a",1],"x\/y"])
-      assert ExJSON.encode!(%{1 => "a/b"}, escape: :html_safe) == ~S({1:"a\/b"})
+      assert ExJSON.encode!(%{1 => "a/b"}, escape: :html_safe) == ~S({"1":"a\/b"})
       assert ExJSON.encode!(%{}, pretty: false) == "{}"
-      assert ExJSON.Encoder.Options.encode_pairs([], {:html_safe, :naive}) == "{}"
+      assert ExJSON.Encoder.Options.encode_pairs([], {:html_safe, :naive, nil}) == "{}"
       assert ExJSON.encode!(%CustomValid{value: 9}, escape: :html_safe) == ~S({"custom":9})
 
       plain = %PlainStruct{name: "</script>", count: 1}
-      assert ExJSON.encode!(plain, escape: :html_safe) =~ ~S("name":"\u003C\/script>")
+
+      assert {:error, %Protocol.UndefinedError{protocol: ExJSON.Encoder}} =
+               ExJSON.encode(plain, escape: :html_safe)
+
+      assert {:error, %Protocol.UndefinedError{protocol: ExJSON.Encoder}} =
+               ExJSON.encode_to_iodata(plain, escape: :html_safe)
+
+      assert_raise Protocol.UndefinedError, fn -> ExJSON.encode!(plain, escape: :html_safe) end
+
+      assert_raise Protocol.UndefinedError, fn ->
+        ExJSON.encode_to_iodata!(plain, escape: :html_safe)
+      end
 
       pid_html = ExJSON.encode!(self(), escape: :html_safe)
       assert pid_html =~ "\\u003C"
@@ -215,10 +226,53 @@ defmodule ExJSON.EncodeOptionsAndDeriveTest do
                "bar" => 2
              }
 
-      assert ExJSON.encode!(%{1 => "a", 2 => "b"}, maps: :strict) in [
-               "{1:\"a\",2:\"b\"}",
-               "{2:\"b\",1:\"a\"}"
-             ]
+      assert ExJSON.decode!(ExJSON.encode!(%{1 => "a", 2 => "b"}, maps: :strict)) == %{
+               "1" => "a",
+               "2" => "b"
+             }
+
+      assert {:error, {:duplicate_key, "1"}} =
+               ExJSON.encode(%{1 => "a", "1" => "b"}, maps: :strict)
+
+      assert ExJSON.encode!(%{a: 1}, maps: :strict) == ~S({"a":1})
+      assert ExJSON.encode!(%{"a" => 1}, maps: :strict) == ~S({"a":1})
+      assert ExJSON.encode!([a: 1], maps: :strict) == ~S({"a":1})
+      assert ExJSON.encode!([a: 1, b: 2], maps: :strict) == ~S({"a":1,"b":2})
+      assert ExJSON.encode!([a: 1, b: 2, c: 3], maps: :strict) == ~S({"a":1,"b":2,"c":3})
+      assert {:error, {:duplicate_key, "a"}} = ExJSON.encode([a: 1, b: 2, a: 3], maps: :strict)
+
+      assert ExJSON.decode!(ExJSON.encode!(%{:a => 1, "b" => 2, 3 => "c"}, maps: :strict)) == %{
+               "a" => 1,
+               "b" => 2,
+               "3" => "c"
+             }
+
+      assert ExJSON.decode!(ExJSON.encode!(%{:a => 1, :b => 2, "c" => 3}, maps: :strict)) == %{
+               "a" => 1,
+               "b" => 2,
+               "c" => 3
+             }
+
+      assert ExJSON.decode!(ExJSON.encode!(%{"a" => 1, "b" => 2, :c => 3}, maps: :strict)) == %{
+               "a" => 1,
+               "b" => 2,
+               "c" => 3
+             }
+
+      for mode_opts <- [[escape: :html_safe], [maps: :strict]] do
+        for arr <- [
+              [%{}],
+              [%{a: 1}],
+              [""],
+              ["hello"],
+              [1000, -5],
+              [1.5, 2.5],
+              [nil, true, false, 1000, 1.5, "", "hi", %{}, %{k: 1}]
+            ] do
+          assert ExJSON.decode!(ExJSON.encode!(arr, mode_opts)) ==
+                   ExJSON.decode!(ExJSON.encode!(arr))
+        end
+      end
     end
   end
 
@@ -255,6 +309,20 @@ defmodule ExJSON.EncodeOptionsAndDeriveTest do
       pretty_deep = ExJSON.encode!(deep, pretty: true)
       assert ExJSON.decode!(pretty_deep) == deep
       assert Formatter.minimize(pretty_deep) == ExJSON.encode!(deep)
+
+      deep_obj = Enum.reduce(1..20, 1, fn i, acc -> %{"k#{i}" => acc, "b" => 2} end)
+      pretty_deep_obj = ExJSON.encode!(deep_obj, pretty: true)
+      assert ExJSON.decode!(pretty_deep_obj) == deep_obj
+      assert Formatter.pretty_print("[1][2]") == "[\n  1\n]\n[\n  2\n]"
+
+      assert Formatter.pretty_print(~s({\n        "a": [{"b": 1}]\n})) ==
+               "{\n  \"a\": [\n    {\n      \"b\": 1\n    }\n  ]\n}"
+
+      assert Formatter.pretty_print(~s({"a":1}{"b":[{}]}), indent: "", line_separator: "\n") ==
+               "{\n\"a\": 1\n}\n{\n\"b\": [\n{}\n]\n}"
+
+      assert Formatter.minimize("   \n  ") == ""
+      assert Formatter.minimize("  {\"a\": 1}  ") == ~S({"a":1})
 
       split_iodata = [?{, "\"a\"", ?:, [?", ?x, ?\\, ?", ?y, ?"], ?}]
       assert Formatter.pretty_print(split_iodata) == "{\n  \"a\": \"x\\\"y\"\n}"

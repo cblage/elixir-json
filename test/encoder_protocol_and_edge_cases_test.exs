@@ -49,13 +49,24 @@ defmodule ExJSON.EncoderProtocolAndEdgeCasesTest do
       assert {:error, :invalid_bitstring} = Encoder.encode(<<1::1>>)
       assert {:ok, "{\"a\":1}"} = Encoder.encode(%{a: 1})
 
-      {:ok, struct_json} = Encoder.encode(%PlainStruct{name: "alpha", count: 3})
+      assert_raise Protocol.UndefinedError, fn ->
+        Encoder.encode(%PlainStruct{name: "alpha", count: 3})
+      end
 
-      assert ExJSON.decode!(struct_json) == %{
-               "__struct__" => "Elixir.ExJSON.EncoderTestSupport.PlainStruct",
-               "name" => "alpha",
-               "count" => 3
-             }
+      assert {:error, %Protocol.UndefinedError{protocol: ExJSON.Encoder}} =
+               ExJSON.encode(%PlainStruct{name: "alpha", count: 3})
+
+      assert {:error, %Protocol.UndefinedError{protocol: ExJSON.Encoder}} =
+               ExJSON.encode_to_iodata(%PlainStruct{name: "alpha", count: 3})
+
+      assert {:error, %Protocol.UndefinedError{protocol: ExJSON.Encoder}} =
+               Helpers.enum_encode([%PlainStruct{}])
+
+      assert {:error, %Protocol.UndefinedError{protocol: ExJSON.Encoder}} =
+               Helpers.dict_encode(%{a: %PlainStruct{}})
+
+      assert {:error, %Protocol.UndefinedError{protocol: ExJSON.Encoder}} =
+               Helpers.dict_encode([{:a, %PlainStruct{}}])
 
       {:ok, pid_json} = Encoder.encode(self())
       assert ExJSON.decode!(pid_json) == inspect(self())
@@ -84,7 +95,7 @@ defmodule ExJSON.EncoderProtocolAndEdgeCasesTest do
         Helpers.dict_encode([{"str_key", 1}, {:atom_key, "v"}, {2, "int"}, {true, "b"}, {nil, 0}])
 
       assert pairs_json ==
-               "{\"str_key\":1,\"atom_key\":\"v\",2:\"int\",true:\"b\",null:0}"
+               "{\"str_key\":1,\"atom_key\":\"v\",\"2\":\"int\",\"true\":\"b\",\"nil\":0}"
     end
   end
 
@@ -156,41 +167,29 @@ defmodule ExJSON.EncoderProtocolAndEdgeCasesTest do
       assert ExJSON.decode!(ExJSON.encode!(a: 1, a: 2)) == %{"a" => 2}
 
       non_str_map = %{1 => "a", 2 => "b"}
-      encoded_map = ExJSON.encode!(non_str_map)
-      assert encoded_map in ["{1:\"a\",2:\"b\"}", "{2:\"b\",1:\"a\"}"]
+      assert ExJSON.decode!(ExJSON.encode!(non_str_map)) == %{"1" => "a", "2" => "b"}
 
       mixed_map = %{1 => "a", "b" => 2, :c => 3, "d" => true, "e" => false, "f" => nil, "g" => ""}
-      mixed_encoded = ExJSON.encode!(mixed_map)
-      assert String.starts_with?(mixed_encoded, "{")
-      assert String.ends_with?(mixed_encoded, "}")
 
-      assert mixed_encoded
-             |> String.slice(1..-2//1)
-             |> String.split(",")
-             |> Enum.sort() == [
-               "\"b\":2",
-               "\"c\":3",
-               "\"d\":true",
-               "\"e\":false",
-               "\"f\":null",
-               "\"g\":\"\"",
-               "1:\"a\""
-             ]
+      assert ExJSON.decode!(ExJSON.encode!(mixed_map)) == %{
+               "1" => "a",
+               "b" => 2,
+               "c" => 3,
+               "d" => true,
+               "e" => false,
+               "f" => nil,
+               "g" => ""
+             }
 
-      atom_fallback_map = %{:a => 1, :b => 2, {1} => 3, "s" => 4}
-      atom_fallback_encoded = ExJSON.encode!(atom_fallback_map)
-      assert String.starts_with?(atom_fallback_encoded, "{")
-      assert String.ends_with?(atom_fallback_encoded, "}")
+      other_keys_map = %{:a => 1, :b => 2, 1000 => 3, 1.5 => 4, "s" => 5}
 
-      assert atom_fallback_encoded
-             |> String.slice(1..-2//1)
-             |> String.split(",")
-             |> Enum.sort() == [
-               "\"a\":1",
-               "\"b\":2",
-               "\"s\":4",
-               "[1]:3"
-             ]
+      assert ExJSON.decode!(ExJSON.encode!(other_keys_map)) == %{
+               "a" => 1,
+               "b" => 2,
+               "1000" => 3,
+               "1.5" => 4,
+               "s" => 5
+             }
 
       single_maps = [
         %{"s" => ""},
@@ -213,11 +212,7 @@ defmodule ExJSON.EncoderProtocolAndEdgeCasesTest do
 
       bool_key_map = %{true => 1, false => 2, nil => 3}
       {:ok, bool_encoded} = ExJSON.encode(bool_key_map)
-      assert String.starts_with?(bool_encoded, "{")
-      assert String.ends_with?(bool_encoded, "}")
-      assert String.contains?(bool_encoded, "true:1")
-      assert String.contains?(bool_encoded, "false:2")
-      assert String.contains?(bool_encoded, "null:3")
+      assert ExJSON.decode!(bool_encoded) == %{"true" => 1, "false" => 2, "nil" => 3}
     end
 
     test "matches stdlib JSON for escapable characters at every SWAR chunk offset" do
