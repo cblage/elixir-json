@@ -194,6 +194,73 @@ defmodule ExJSON.Phase2ModulesAndErrorsTest do
       assert err_ovf.position == 5
       assert Exception.message(err_ovf) =~ "at position 5 >>1e9999<<"
 
+      err_rep_obj =
+        assert_raise UnexpectedTokenError, fn ->
+          ExJSON.decode!(~S({"a":"1e9999","b":1e9999}))
+        end
+
+      assert err_rep_obj.token == "1e9999"
+      assert err_rep_obj.position == 18
+
+      err_rep_arr =
+        assert_raise UnexpectedTokenError, fn ->
+          ExJSON.decode!(~S(["1e9999", 1e9999]))
+        end
+
+      assert err_rep_arr.token == "1e9999"
+      assert err_rep_arr.position == 11
+
+      err_rep_frac =
+        assert_raise UnexpectedTokenError, fn ->
+          ExJSON.decode!(~S({"a":"1.5e9999","b":1.5e9999}))
+        end
+
+      assert err_rep_frac.token == "1.5e9999"
+      assert err_rep_frac.position == 20
+
+      err_rep_cl =
+        assert_raise UnexpectedTokenError, fn ->
+          ExJSON.decode!(~c"{\"a\":\"1e9999\",\"b\":1e9999}")
+        end
+
+      assert err_rep_cl.token == ~c"1e9999"
+      assert err_rep_cl.position == 18
+
+      err_rep_opts =
+        assert_raise UnexpectedTokenError, fn ->
+          ExJSON.decode!(~S({"a":"1e9999","b":1e9999}), keys: :atoms)
+        end
+
+      assert err_rep_opts.token == "1e9999"
+      assert err_rep_opts.position == 18
+
+      err_rep_dec =
+        assert_raise UnexpectedTokenError, fn ->
+          ExJSON.decode!(~S({"a":"1e99999","b":1e99999}), floats: :decimals)
+        end
+
+      assert err_rep_dec.token == "1e99999"
+      assert err_rep_dec.position == 19
+
+      err_rep_dec_cl =
+        assert_raise UnexpectedTokenError, fn ->
+          ExJSON.decode!(~c"{\"a\":\"1e99999\",\"b\":1e99999}", floats: :decimals)
+        end
+
+      assert err_rep_dec_cl.token == ~c"1e99999"
+      assert err_rep_dec_cl.position == 19
+
+      assert {:error, {:unexpected_token, "1e9999"}} =
+               ExJSON.decode(~S({"a":"1e9999","b":1e9999}))
+
+      assert {:error, {:unexpected_token, "1e99999"}} =
+               ExJSON.decode(~S({"a":"1e99999","b":1e99999}), floats: :decimals)
+
+      assert {:error, {:unexpected_token, "1e9999"}} =
+               ExJSON.Parser.parse(~S({"a":"1e9999","b":1e9999}))
+
+      assert {:error, {:unexpected_token, "1e9999"}} = ExJSON.Parser.Number.parse("1e9999}")
+
       err_eof = assert_raise UnexpectedEndOfBufferError, fn -> ExJSON.decode!("[1,") end
       assert err_eof.position == 3
       assert Exception.message(err_eof) == "Invalid JSON - unexpected end of buffer at position 3"

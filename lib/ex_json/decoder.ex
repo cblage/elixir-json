@@ -6,7 +6,7 @@ defprotocol ExJSON.Decoder do
   @doc """
   Returns an atom and an Elixir term
   """
-  @spec decode(any) :: {atom, term}
+  @spec decode(any()) :: {:ok, term()} | {:error, term()}
   def decode(bitstring_or_char_list)
 end
 
@@ -24,18 +24,18 @@ defmodule ExJSON.Decoder.DefaultImplementations do
     alias ExJSON.Parser, as: Parser
 
     @doc """
-    decodes json in BitString format
+    Decodes JSON in charlist format
 
     ## Examples
 
-        iex> ExJSON.Decoder.decode ""
+        iex> ExJSON.Decoder.decode(~c"")
         {:error, :unexpected_end_of_buffer}
 
-        iex> ExJSON.Decoder.decode "face0ff"
-        {:error, {:unexpected_token, "face0ff"}}
+        iex> ExJSON.Decoder.decode(~c"face0ff")
+        {:error, {:unexpected_token, ~c"face0ff"}}
 
-        iex> ExJSON.Decoder.decode "-hello"
-        {:error, {:unexpected_token, "-hello"}}
+        iex> ExJSON.Decoder.decode(~c"-hello")
+        {:error, {:unexpected_token, ~c"-hello"}}
 
     """
     def decode(bitstring) do
@@ -67,18 +67,18 @@ defmodule ExJSON.Decoder.DefaultImplementations do
     alias ExJSON.Decoder, as: Decoder
 
     @doc """
-    decodes json in BitString format
+    Decodes JSON in charlist format
 
     ## Examples
 
-        iex> ExJSON.Decoder.decode ""
+        iex> ExJSON.Decoder.decode(~c"")
         {:error, :unexpected_end_of_buffer}
 
-        iex> ExJSON.Decoder.decode "face0ff"
-        {:error, {:unexpected_token, "face0ff"}}
+        iex> ExJSON.Decoder.decode(~c"face0ff")
+        {:error, {:unexpected_token, ~c"face0ff"}}
 
-        iex> ExJSON.Decoder.decode "-hello"
-        {:error, {:unexpected_token, "-hello"}}
+        iex> ExJSON.Decoder.decode(~c"-hello")
+        {:error, {:unexpected_token, ~c"-hello"}}
 
     """
     def decode(charlist) do

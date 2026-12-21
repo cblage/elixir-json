@@ -69,6 +69,36 @@ defmodule ExJSON.MixProject do
         "README.md",
         "CHANGELOG.md",
         "LICENSE"
+      ],
+      groups_for_modules: [
+        "Core API": [
+          ExJSON,
+          ExJSON.Formatter,
+          ExJSON.Fragment,
+          ExJSON.OrderedObject,
+          ExJSON.Helpers,
+          ExJSON.Sigil
+        ],
+        Protocols: [
+          ExJSON.Encoder,
+          ExJSON.Decoder
+        ],
+        Exceptions: [
+          ExJSON.Encoder.Error,
+          ExJSON.Decoder.Error,
+          ExJSON.Decoder.UnexpectedTokenError,
+          ExJSON.Decoder.UnexpectedEndOfBufferError
+        ],
+        "Low-Level Parsers and Utilities": [
+          ExJSON.Parser,
+          ExJSON.Parser.Array,
+          ExJSON.Parser.Number,
+          ExJSON.Parser.Object,
+          ExJSON.Parser.String,
+          ExJSON.Parser.Unicode,
+          ExJSON.Encoder.Helpers,
+          ExJSON.Logger
+        ]
       ]
     ]
   end

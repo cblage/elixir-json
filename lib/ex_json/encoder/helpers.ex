@@ -271,6 +271,10 @@ defmodule ExJSON.Encoder.Helpers do
   defp encode_struct(Date, val, _cc), do: [?", Date.to_iso8601(val) | "\""]
   defp encode_struct(Time, val, _cc), do: [?", Time.to_iso8601(val) | "\""]
 
+  if Code.ensure_loaded?(Duration) do
+    defp encode_struct(Duration, val, _cc), do: [?", Duration.to_iso8601(val) | "\""]
+  end
+
   if Code.ensure_loaded?(Decimal) do
     defp encode_struct(Decimal, val, _cc), do: [?", Decimal.to_string(val, :normal) | "\""]
   end

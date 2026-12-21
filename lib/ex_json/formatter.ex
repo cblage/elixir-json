@@ -47,6 +47,12 @@ defmodule ExJSON.Formatter do
     * `:record_separator` - separator between multiple top-level JSON values
       (default: the `:line_separator` value).
     * `:after_colon` - separator printed after `:` inside objects (default: `" "`).
+
+  ## Examples
+
+      iex> ExJSON.Formatter.pretty_print(~S({"a":1,"b":[2,3]}))
+      "{\\n  \\"a\\": 1,\\n  \\"b\\": [\\n    2,\\n    3\\n  ]\\n}"
+
   """
   @spec pretty_print(iodata(), opts()) :: binary()
   def pretty_print(input, opts \\ []) do
@@ -79,6 +85,12 @@ defmodule ExJSON.Formatter do
 
     * `:record_separator` - separator between multiple top-level JSON values
       (default: `"\\n"`).
+
+  ## Examples
+
+      iex> ExJSON.Formatter.minimize("{\\n  \\"a\\": 1,\\n  \\"b\\": [2, 3]\\n}")
+      ~S({"a":1,"b":[2,3]})
+
   """
   @spec minimize(iodata(), [{:record_separator, iodata()}]) :: binary()
   def minimize(input, opts \\ []) do

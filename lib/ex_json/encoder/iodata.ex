@@ -12,6 +12,14 @@ defimpl ExJSON.Encoder.Iodata, for: [Date, Time, NaiveDateTime, DateTime] do
   end
 end
 
+if Code.ensure_loaded?(Duration) do
+  defimpl ExJSON.Encoder.Iodata, for: Duration do
+    def encode_iodata(value, _opts) do
+      [?", Duration.to_iso8601(value), ?"]
+    end
+  end
+end
+
 if Code.ensure_loaded?(Decimal) do
   defimpl ExJSON.Encoder.Iodata, for: Decimal do
     def encode_iodata(value, _opts) do
@@ -23,30 +31,10 @@ end
 defimpl ExJSON.Encoder.Iodata, for: Any do
   alias ExJSON.Encoder
   alias ExJSON.Encoder.Helpers
-  alias ExJSON.Encoder.Options
 
-  def encode_iodata(term, :default) do
-    encode_via_protocol(term)
-  end
-
-  def encode_iodata(term, {:default, _cc}) do
-    encode_via_protocol(term)
-  end
-
-  def encode_iodata(term, opts) do
-    case Encoder.impl_for(term) do
-      ExJSON.Encoder.Any when is_struct(term) ->
-        Encoder.Any.encode(term)
-
-      ExJSON.Encoder.Any ->
-        term |> Kernel.inspect() |> Options.encode_string_iodata(opts)
-
-      _custom_impl ->
-        encode_via_protocol(term)
-    end
-  end
-
-  defp encode_via_protocol(term) do
+  # Custom protocol implementations can violate @spec at runtime, so keep the catch-all clause.
+  @dialyzer {:nowarn_function, encode_iodata: 2}
+  def encode_iodata(term, _opts) do
     case Encoder.encode(term) do
       {:ok, encoded} when is_binary(encoded) ->
         Helpers.validate_custom_utf8!(encoded)

@@ -36,12 +36,11 @@ defprotocol ExJSON.Encoder do
       iex> ExJSON.Encoder.encode(%{a: 1})
       {:ok, "{\\\"a\\\":1}"}
   """
-  @spec encode(tuple | list | integer | float | map | atom | term) ::
-          {atom, bitstring}
+  @spec encode(term()) :: {:ok, binary()} | {:error, term()}
   def encode(term)
 
   @doc """
-  Returns an atom that reprsents the JSON type for the term
+  Returns an atom that represents the JSON type for the term
 
   ## Examples
       iex> ExJSON.Encoder.typeof(3)

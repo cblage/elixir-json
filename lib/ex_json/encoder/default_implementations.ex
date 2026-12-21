@@ -120,6 +120,20 @@ defimpl ExJSON.Encoder, for: [Date, Time, NaiveDateTime, DateTime] do
   def typeof(_), do: :string
 end
 
+if Code.ensure_loaded?(Duration) do
+  defimpl ExJSON.Encoder, for: Duration do
+    @doc """
+    Encodes a Duration struct as an ISO 8601 JSON string
+    """
+    def encode(value), do: {:ok, <<?", Duration.to_iso8601(value)::binary, ?">>}
+
+    @doc """
+    Returns :string
+    """
+    def typeof(_), do: :string
+  end
+end
+
 if Code.ensure_loaded?(Decimal) do
   defimpl ExJSON.Encoder, for: Decimal do
     @doc """
@@ -145,8 +159,8 @@ defimpl ExJSON.Encoder, for: Any do
   end
 
   @doc """
-  Raises `Protocol.UndefinedError` for structs without an explicit or derived
-  `ExJSON.Encoder` implementation, and inspects non-struct fallback values.
+  Raises `Protocol.UndefinedError` for structs and other terms without an explicit
+  or derived `ExJSON.Encoder` implementation.
   """
   def encode(%_{} = struct) do
     raise Protocol.UndefinedError,
@@ -176,10 +190,11 @@ defimpl ExJSON.Encoder, for: Any do
       """
   end
 
-  def encode(x) do
-    x
-    |> Kernel.inspect()
-    |> ExJSON.Encoder.Helpers.encode_string()
+  def encode(value) do
+    raise Protocol.UndefinedError,
+      protocol: @protocol,
+      value: value,
+      description: "ExJSON.Encoder protocol must always be explicitly implemented"
   end
 
   @doc """

@@ -57,6 +57,7 @@ defmodule ExJSON.Parser.Options do
     {val, rest, _pos} = parse_root(bin, bin, 0, cfg)
     finish_decode(skip_trailing_ws(rest), val)
   catch
+    :throw, {:unexpected_token, token, _pos} -> {:error, {:unexpected_token, token}}
     :throw, reason -> {:error, reason}
   end
 
@@ -71,18 +72,28 @@ defmodule ExJSON.Parser.Options do
 
   @spec decode!(binary() | list() | bitstring(), config()) :: term()
   def decode!(bin, cfg) when is_binary(bin) do
-    case decode(bin, cfg) do
-      {:ok, value} ->
-        value
+    {val, rest, _pos} = parse_root(bin, bin, 0, cfg)
 
-      {:error, :unexpected_end_of_buffer} ->
-        raise UnexpectedEndOfBufferError, position: byte_size(bin)
+    case skip_trailing_ws(rest) do
+      <<>> ->
+        val
 
-      {:error, {:unexpected_token, tok}} ->
+      other ->
         raise UnexpectedTokenError,
-          token: tok,
-          position: UnexpectedTokenError.token_position(bin, tok)
+          token: other,
+          position: UnexpectedTokenError.token_position(bin, other)
     end
+  catch
+    :throw, :unexpected_end_of_buffer ->
+      raise UnexpectedEndOfBufferError, position: byte_size(bin)
+
+    :throw, {:unexpected_token, tok, pos} ->
+      raise UnexpectedTokenError, token: tok, position: pos
+
+    :throw, {:unexpected_token, tok} ->
+      raise UnexpectedTokenError,
+        token: tok,
+        position: UnexpectedTokenError.token_position(bin, tok)
   end
 
   def decode!(charlist, cfg) when is_list(charlist) do
@@ -95,18 +106,11 @@ defmodule ExJSON.Parser.Options do
   def decode!(bitstring, _cfg), do: raise(UnexpectedTokenError, token: bitstring)
 
   defp decode_charlist!(binary, cfg) do
-    case decode(binary, cfg) do
-      {:ok, value} ->
-        value
-
-      {:error, :unexpected_end_of_buffer} ->
-        raise UnexpectedEndOfBufferError, position: byte_size(binary)
-
-      {:error, {:unexpected_token, tok}} ->
-        pos = UnexpectedTokenError.token_position(binary, tok)
-        tok_out = if is_binary(tok), do: to_charlist(tok), else: tok
-        raise UnexpectedTokenError, token: tok_out, position: pos
-    end
+    decode!(binary, cfg)
+  rescue
+    e in UnexpectedTokenError ->
+      tok_out = if is_binary(e.token), do: to_charlist(e.token), else: e.token
+      reraise %{e | token: tok_out}, __STACKTRACE__
   end
 
   defp parse_opts_loop([{:keys, mode} | rest], _k, s, o, f)
@@ -726,7 +730,7 @@ defmodule ExJSON.Parser.Options do
     val =
       if acc <= 9_007_199_254_740_992,
         do: acc / elem(@pow10, frac),
-        else: NumberParser.parse_float!(binary_part(o, s, l))
+        else: NumberParser.parse_float!(binary_part(o, s, l), s)
 
     ret_val(r, val, o, s + l, st, cfg)
   end
@@ -795,7 +799,7 @@ defmodule ExJSON.Parser.Options do
     do: parse_dec_exp_sign(r, o, s, l + 1, st, cfg)
 
   defp parse_dec_frac(r, o, s, l, st, cfg),
-    do: ret_val(r, parse_decimal!(binary_part(o, s, l)), o, s + l, st, cfg)
+    do: ret_val(r, parse_decimal!(binary_part(o, s, l), s), o, s + l, st, cfg)
 
   defp parse_dec_exp_sign(<<sg, d, r::binary>>, o, s, l, st, cfg)
        when sg in [?+, ?-] and d in ?0..?9,
@@ -815,19 +819,19 @@ defmodule ExJSON.Parser.Options do
     do: parse_dec_exp_digits(r, o, s, l + 1, st, cfg)
 
   defp parse_dec_exp_digits(r, o, s, l, st, cfg),
-    do: ret_val(r, parse_decimal!(binary_part(o, s, l)), o, s + l, st, cfg)
+    do: ret_val(r, parse_decimal!(binary_part(o, s, l), s), o, s + l, st, cfg)
 
   if Code.ensure_loaded?(Decimal) do
     defp make_decimal(sign, coef, exp), do: %Decimal{sign: sign, coef: coef, exp: exp}
 
-    defp parse_decimal!(num_bin) do
+    defp parse_decimal!(num_bin, pos) do
       Decimal.new(num_bin)
     rescue
-      Decimal.Error -> throw({:unexpected_token, num_bin})
+      Decimal.Error -> throw({:unexpected_token, num_bin, pos})
     end
   else
     defp make_decimal(_sign, _coef, _exp), do: throw(:unexpected_end_of_buffer)
-    defp parse_decimal!(num_bin), do: throw({:unexpected_token, num_bin})
+    defp parse_decimal!(num_bin, pos), do: throw({:unexpected_token, num_bin, pos})
   end
 
   defp skip_trailing_ws(<<ws, r::binary>>) when ws in [?\s, ?\n, ?\r, ?\t],

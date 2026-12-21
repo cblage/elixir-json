@@ -9,8 +9,8 @@ All notable changes to `json` (`ExJSON`) are documented in this file.
 - Renamed the public module namespace from `JSON.*` to `ExJSON.*` (`ExJSON`, `ExJSON.Encoder`, `ExJSON.Decoder`, `ExJSON.Parser`, `ExJSON.Logger`) to avoid colliding with Elixir 1.18+ standard library `JSON` while keeping OTP application `:json` and Hex package `json`.
 - Raised the minimum supported Elixir version to `~> 1.15`.
 - Removed legacy Elixir 0.13 `HashDict` and `Record` implementations of `ExJSON.Encoder`.
-- Encoded `Date`, `Time`, `NaiveDateTime`, `DateTime`, and optional `Decimal` structs as JSON strings (`ISO 8601` and `Decimal.to_string(value, :normal)`) instead of dumping internal struct fields via the `Any` fallback.
-- Raised `Protocol.UndefinedError` on structs that do not implement or `@derive ExJSON.Encoder` (matching `Jason` and preventing accidental serialization of internal struct fields such as Ecto `__meta__`).
+- Encoded `Date`, `Time`, `NaiveDateTime`, `DateTime`, Elixir 1.17+ `Duration`, and optional `Decimal` structs as JSON strings (`ISO 8601` and `Decimal.to_string(value, :normal)`) instead of dumping internal struct fields via the `Any` fallback.
+- Raised `Protocol.UndefinedError` on structs without an explicit or derived `ExJSON.Encoder` implementation and on non-JSONable fallback terms such as PIDs, ports, references, and functions (matching `Jason` and stdlib `JSON` and preventing accidental serialization of internal struct fields such as Ecto `__meta__`).
 - Quoted non-string map keys (`%{1 => "a"}`, `%{nil => 1}`, `%{true => 1}`) as valid RFC 7159 JSON strings via `Atom.to_string/1`, `Integer.to_string/1`, or `String.Chars.to_string/1` instead of emitting unquoted tokens.
 
 ### Added

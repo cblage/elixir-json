@@ -6,19 +6,22 @@ defmodule ExJSON.Parser.Unicode do
   import Bitwise
 
   @doc """
-  parses a valid chain of escaped unicode and returns the string representation,
-  plus the remainder of the string
+  Parses a valid escaped Unicode sequence (`\\uXXXX` or UTF-16 surrogate pair) and returns the
+  decoded string plus the remaining binary.
 
   ## Examples
 
-      iex> ExJSON.Parser.parse ""
+      iex> ExJSON.Parser.Unicode.parse("")
       {:error, :unexpected_end_of_buffer}
 
-      iex> ExJSON.Parser.parse "face0ff"
+      iex> ExJSON.Parser.Unicode.parse("face0ff")
       {:error, {:unexpected_token, "face0ff"}}
 
-      iex> ExJSON.Parser.parse "-hello"
-      {:error, {:unexpected_token, "-hello"}}
+      iex> ExJSON.Parser.Unicode.parse("\\\\u0041rest")
+      {:ok, "A", "rest"}
+
+      iex> ExJSON.Parser.Unicode.parse("\\\\uD83D\\\\uDE0D")
+      {:ok, "😍", ""}
 
   """
   def parse(<<?\\, ?u, a, b, c, d, rest::binary>>) do

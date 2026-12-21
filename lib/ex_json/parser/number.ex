@@ -1,6 +1,6 @@
 defmodule ExJSON.Parser.Number do
   @moduledoc """
-  Implements a JSON Numeber Parser for Bitstring values
+  Implements a JSON Number Parser for Bitstring values
   """
 
   alias ExJSON.Parser
@@ -136,7 +136,7 @@ defmodule ExJSON.Parser.Number do
     do: parse_exp_sign(rest, orig, start, len + 1)
 
   def parse_frac(rest, orig, start, len),
-    do: {parse_float!(binary_part(orig, start, len)), rest, start + len}
+    do: {parse_float!(binary_part(orig, start, len), start), rest, start + len}
 
   @doc false
   def parse_exp_sign(<<s, d, rest::binary>>, orig, start, len)
@@ -169,17 +169,17 @@ defmodule ExJSON.Parser.Number do
   def parse_int_exp(other, _orig, _start, _int_len, _e), do: throw({:unexpected_token, other})
 
   @doc false
-  def parse_float!(num_bin) do
+  def parse_float!(num_bin, pos) do
     :erlang.binary_to_float(num_bin)
   rescue
-    ArgumentError -> throw({:unexpected_token, num_bin})
+    ArgumentError -> throw({:unexpected_token, num_bin, pos})
   end
 
   @doc false
-  def parse_float!(num_bin, raw_token) do
+  def parse_float!(num_bin, raw_token, pos) do
     :erlang.binary_to_float(num_bin)
   rescue
-    ArgumentError -> throw({:unexpected_token, raw_token})
+    ArgumentError -> throw({:unexpected_token, raw_token, pos})
   end
 
   @doc false
@@ -197,7 +197,7 @@ defmodule ExJSON.Parser.Number do
   @doc false
   def parse_float_from!(orig, pos) do
     start = find_num_start(orig, pos - 1)
-    parse_float!(binary_part(orig, start, pos - start))
+    parse_float!(binary_part(orig, start, pos - start), start)
   end
 
   defp find_num_start(orig, idx) when idx > 0 do
@@ -211,6 +211,7 @@ defmodule ExJSON.Parser.Number do
     {val, rest, _pos} = fun.()
     {:ok, val, rest}
   catch
+    :throw, {:unexpected_token, token, _pos} -> {:error, {:unexpected_token, token}}
     :throw, reason -> {:error, reason}
   end
 
@@ -218,7 +219,7 @@ defmodule ExJSON.Parser.Number do
     do: parse_exp_digits(rest, orig, start, len + 1)
 
   defp parse_exp_digits(rest, orig, start, len),
-    do: {parse_float!(binary_part(orig, start, len)), rest, start + len}
+    do: {parse_float!(binary_part(orig, start, len), start), rest, start + len}
 
   defp parse_int_exp_digits(<<d, rest::binary>>, orig, start, int_len, exp_len, e)
        when d in ?0..?9,
@@ -229,7 +230,7 @@ defmodule ExJSON.Parser.Number do
     exp_part = binary_part(orig, start + int_len + 1, exp_len)
     total_len = int_len + 1 + exp_len
     raw_token = binary_part(orig, start, total_len)
-    val = parse_float!(<<int_part::binary, ?., ?0, e, exp_part::binary>>, raw_token)
+    val = parse_float!(<<int_part::binary, ?., ?0, e, exp_part::binary>>, raw_token, start)
     {val, rest, start + total_len}
   end
 end

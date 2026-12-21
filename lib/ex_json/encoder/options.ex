@@ -158,11 +158,6 @@ defmodule ExJSON.Encoder.Options do
   defp maybe_pretty(io, pretty_opts), do: Formatter.pretty_print_to_iodata(io, pretty_opts)
 
   @doc false
-  def encode_string_iodata(binary, {escape, _maps, cc}) do
-    [?", escape_inner(binary, escape, cc) | "\""]
-  end
-
-  @doc false
   def encode_key(key_bin, {escape, _maps, cc}) do
     [?", escape_inner(key_bin, escape, cc) | "\""]
   end
@@ -269,6 +264,10 @@ defmodule ExJSON.Encoder.Options do
   defp encode_struct(NaiveDateTime, val, _cfg), do: [?", NaiveDateTime.to_iso8601(val) | "\""]
   defp encode_struct(Date, val, _cfg), do: [?", Date.to_iso8601(val) | "\""]
   defp encode_struct(Time, val, _cfg), do: [?", Time.to_iso8601(val) | "\""]
+
+  if Code.ensure_loaded?(Duration) do
+    defp encode_struct(Duration, val, _cfg), do: [?", Duration.to_iso8601(val) | "\""]
+  end
 
   if Code.ensure_loaded?(Decimal) do
     defp encode_struct(Decimal, val, _cfg), do: [?", Decimal.to_string(val, :normal) | "\""]

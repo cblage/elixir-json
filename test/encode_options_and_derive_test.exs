@@ -38,6 +38,34 @@ defmodule ExJSON.EncodeOptionsAndDeriveTest do
         assert ExJSON.encode!(wrapped) == Jason.encode!(wrapped)
       end
     end
+
+    if Code.ensure_loaded?(Duration) do
+      test "encodes Elixir 1.17+ Duration structs as ISO 8601 JSON strings" do
+        durations = [
+          Duration.new!(hour: 1, minute: 30, second: 5),
+          Duration.new!(year: 1, month: 2, day: 3, microsecond: {123_456, 6}),
+          Duration.new!(second: -5)
+        ]
+
+        for dur <- durations do
+          expected = <<?", Duration.to_iso8601(dur)::binary, ?">>
+          assert Encoder.typeof(dur) == :string
+          assert {:ok, ^expected} = Encoder.encode(dur)
+          assert {:ok, ^expected} = ExJSON.encode(dur)
+          assert ExJSON.encode!(dur) == expected
+          assert IO.iodata_to_binary(ExJSON.encode_to_iodata!(dur)) == expected
+          assert ExJSON.encode!(dur, escape: :html_safe) == expected
+          assert ExJSON.encode!(dur, escape: :javascript_safe) == expected
+          assert ExJSON.encode!(dur, escape: :unicode_safe) == expected
+          assert ExJSON.encode!(%{"d" => [dur]}) == ~s({"d":[#{expected}]})
+          assert ExJSON.encode!(%{"d" => [dur]}, escape: :html_safe) == ~s({"d":[#{expected}]})
+
+          if Code.ensure_loaded?(JSON) and function_exported?(JSON, :encode!, 1) do
+            assert ExJSON.encode!(dur) == JSON.encode!(dur)
+          end
+        end
+      end
+    end
   end
 
   describe "@derive ExJSON.Encoder" do
@@ -181,9 +209,21 @@ defmodule ExJSON.EncodeOptionsAndDeriveTest do
         ExJSON.encode_to_iodata!(plain, escape: :html_safe)
       end
 
-      pid_html = ExJSON.encode!(self(), escape: :html_safe)
-      assert pid_html =~ "\\u003C"
-      assert ExJSON.decode!(pid_html) == inspect(self())
+      for non_json <- [self(), make_ref(), fn -> :ok end] do
+        assert {:error, %Protocol.UndefinedError{protocol: ExJSON.Encoder}} =
+                 ExJSON.encode(non_json, escape: :html_safe)
+
+        assert {:error, %Protocol.UndefinedError{protocol: ExJSON.Encoder}} =
+                 ExJSON.encode_to_iodata(non_json, escape: :html_safe)
+
+        assert_raise Protocol.UndefinedError, fn ->
+          ExJSON.encode!(non_json, escape: :html_safe)
+        end
+
+        assert_raise Protocol.UndefinedError, fn ->
+          ExJSON.encode_to_iodata!(non_json, escape: :html_safe)
+        end
+      end
     end
 
     test "rejects invalid UTF-8 and non-binary bitstrings under every escape mode" do

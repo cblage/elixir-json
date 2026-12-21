@@ -68,8 +68,26 @@ defmodule ExJSON.EncoderProtocolAndEdgeCasesTest do
       assert {:error, %Protocol.UndefinedError{protocol: ExJSON.Encoder}} =
                Helpers.dict_encode([{:a, %PlainStruct{}}])
 
-      {:ok, pid_json} = Encoder.encode(self())
-      assert ExJSON.decode!(pid_json) == inspect(self())
+      for non_json <- [self(), make_ref(), fn -> :ok end] do
+        assert_raise Protocol.UndefinedError, fn ->
+          Encoder.encode(non_json)
+        end
+
+        assert {:error, %Protocol.UndefinedError{protocol: ExJSON.Encoder}} =
+                 ExJSON.encode(non_json)
+
+        assert {:error, %Protocol.UndefinedError{protocol: ExJSON.Encoder}} =
+                 ExJSON.encode_to_iodata(non_json)
+
+        assert_raise Protocol.UndefinedError, fn -> ExJSON.encode!(non_json) end
+        assert_raise Protocol.UndefinedError, fn -> ExJSON.encode_to_iodata!(non_json) end
+
+        assert {:error, %Protocol.UndefinedError{protocol: ExJSON.Encoder}} =
+                 Helpers.enum_encode([non_json])
+
+        assert {:error, %Protocol.UndefinedError{protocol: ExJSON.Encoder}} =
+                 Helpers.dict_encode(%{a: non_json})
+      end
     end
   end
 

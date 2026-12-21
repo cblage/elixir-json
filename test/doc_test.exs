@@ -6,6 +6,7 @@ defmodule DocTest do
   doctest ExJSON
 
   doctest ExJSON.Encoder
+  doctest ExJSON.Formatter
   doctest ExJSON.Fragment
   doctest ExJSON.OrderedObject
   doctest ExJSON.Helpers
@@ -16,4 +17,5 @@ defmodule DocTest do
   doctest ExJSON.Parser.Number
   doctest ExJSON.Parser.Array
   doctest ExJSON.Parser.Object
+  doctest ExJSON.Parser.Unicode
 end

@@ -920,7 +920,7 @@ defmodule ExJSON.Parser.Core do
       if acc <= 9_007_199_254_740_992 do
         acc / elem(@pow10, frac)
       else
-        NumberParser.parse_float!(binary_part(orig, start, len))
+        NumberParser.parse_float!(binary_part(orig, start, len), start)
       end
 
     finish_arr_val(rest, orig, start + len, [val | arr_acc], stk)

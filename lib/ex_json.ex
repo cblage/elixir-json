@@ -126,7 +126,7 @@ defmodule ExJSON do
       iex> ExJSON.decode("{\\\"result\\\":\\\"this will be an Elixir result\\\"}")
       {:ok, Enum.into([{"result", "this will be an Elixir result"}], Map.new)}
   """
-  @spec decode(bitstring() | charlist(), [decode_opt()]) :: {atom(), term()}
+  @spec decode(bitstring() | charlist(), [decode_opt()]) :: {:ok, term()} | {:error, term()}
   def decode(input, opts \\ [])
   def decode(binary, []) when is_binary(binary), do: Parser.decode(binary)
   def decode(bitstring_or_char_list, []), do: Decoder.decode(bitstring_or_char_list)
@@ -150,46 +150,48 @@ defmodule ExJSON do
   """
   @spec decode!(bitstring() | charlist(), [decode_opt()]) :: term()
   def decode!(input, opts \\ [])
+  def decode!(binary, []) when is_binary(binary), do: Parser.decode!(binary)
 
-  def decode!(binary, []) when is_binary(binary) do
-    value = Parser.decode!(binary)
+  def decode!(charlist, []) when is_list(charlist) do
+    case charlist_to_binary(charlist) do
+      {:ok, binary} ->
+        decode_charlist!(binary, charlist)
 
-    log(:debug, fn ->
-      "#{__MODULE__}.decode!(#{inspect(binary)}} was sucesfull: #{inspect(value)}"
-    end)
+      :error ->
+        log(:debug, fn ->
+          "#{__MODULE__}.decode!(#{inspect(charlist)}) unexpected token #{inspect(charlist)}"
+        end)
 
-    value
+        raise UnexpectedTokenError, token: charlist
+    end
   end
 
-  def decode!(bitstring_or_char_list, []) do
-    case decode(bitstring_or_char_list) do
+  def decode!(bitstring_or_custom, []) do
+    case decode(bitstring_or_custom) do
       {:ok, value} ->
         log(:debug, fn ->
-          "#{__MODULE__}.decode!(#{inspect(bitstring_or_char_list)}} was sucesfull: #{inspect(value)}"
+          "#{__MODULE__}.decode!(#{inspect(bitstring_or_custom)}) was successful: #{inspect(value)}"
         end)
 
         value
 
       {:error, {:unexpected_token, tok}} ->
         log(:debug, fn ->
-          "#{__MODULE__}.decode!(#{inspect(bitstring_or_char_list)}) unexpected token #{inspect(tok)}"
+          "#{__MODULE__}.decode!(#{inspect(bitstring_or_custom)}) unexpected token #{inspect(tok)}"
         end)
 
-        raise UnexpectedTokenError,
-          token: tok,
-          position: charlist_error_position(bitstring_or_char_list, tok)
+        raise UnexpectedTokenError, token: tok
 
       {:error, :unexpected_end_of_buffer} ->
         log(:debug, fn ->
-          "#{__MODULE__}.decode!(#{inspect(bitstring_or_char_list)}) end of buffer"
+          "#{__MODULE__}.decode!(#{inspect(bitstring_or_custom)}) end of buffer"
         end)
 
-        raise UnexpectedEndOfBufferError,
-          position: charlist_eof_position(bitstring_or_char_list)
+        raise UnexpectedEndOfBufferError
 
       e ->
         log(:debug, fn ->
-          "#{__MODULE__}.decode!(#{inspect(bitstring_or_char_list)}) an unknown problem occurred #{inspect(e)}"
+          "#{__MODULE__}.decode!(#{inspect(bitstring_or_custom)}) an unknown problem occurred #{inspect(e)}"
         end)
 
         raise ExJSON.Decoder.Error
@@ -203,25 +205,38 @@ defmodule ExJSON do
     end
   end
 
-  defp charlist_error_position(input, tok) when is_list(input) do
-    case :unicode.characters_to_binary(input) do
-      bin when is_binary(bin) -> UnexpectedTokenError.token_position(bin, tok)
-      _ -> nil
-    end
+  defp decode_charlist!(binary, charlist) do
+    value = Parser.decode!(binary)
+
+    log(:debug, fn ->
+      "#{__MODULE__}.decode!(#{inspect(charlist)}) was successful: #{inspect(value)}"
+    end)
+
+    value
   rescue
-    ArgumentError -> nil
+    e in UnexpectedTokenError ->
+      tok_out = if is_binary(e.token), do: to_charlist(e.token), else: e.token
+
+      log(:debug, fn ->
+        "#{__MODULE__}.decode!(#{inspect(charlist)}) unexpected token #{inspect(tok_out)}"
+      end)
+
+      reraise %{e | token: tok_out}, __STACKTRACE__
+
+    e in UnexpectedEndOfBufferError ->
+      log(:debug, fn ->
+        "#{__MODULE__}.decode!(#{inspect(charlist)}) end of buffer"
+      end)
+
+      reraise e, __STACKTRACE__
   end
 
-  defp charlist_error_position(_input, _tok), do: nil
-
-  defp charlist_eof_position(input) when is_list(input) do
-    case :unicode.characters_to_binary(input) do
-      bin when is_binary(bin) -> byte_size(bin)
-      _ -> nil
+  defp charlist_to_binary(charlist) do
+    case :unicode.characters_to_binary(charlist) do
+      bin when is_binary(bin) -> {:ok, bin}
+      _ -> :error
     end
   rescue
-    ArgumentError -> nil
+    ArgumentError -> :error
   end
-
-  defp charlist_eof_position(_input), do: nil
 end

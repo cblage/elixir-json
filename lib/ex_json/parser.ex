@@ -86,6 +86,7 @@ defmodule ExJSON.Parser do
     {val, rest, _pos} = parse_value(bin, bin, 0)
     finish_decode(rest, val)
   catch
+    :throw, {:unexpected_token, token, _pos} -> {:error, {:unexpected_token, token}}
     :throw, reason -> {:error, reason}
   end
 
@@ -99,6 +100,9 @@ defmodule ExJSON.Parser do
   catch
     :throw, :unexpected_end_of_buffer ->
       raise UnexpectedEndOfBufferError, position: byte_size(bin)
+
+    :throw, {:unexpected_token, token, pos} ->
+      raise UnexpectedTokenError, token: token, position: pos
 
     :throw, {:unexpected_token, token} ->
       raise UnexpectedTokenError,
@@ -137,6 +141,7 @@ defmodule ExJSON.Parser do
     {val, rest, _pos} = fun.(bin)
     {:ok, val, rest}
   catch
+    :throw, {:unexpected_token, token, _pos} -> {:error, {:unexpected_token, token}}
     :throw, reason -> {:error, reason}
   end
 

@@ -120,8 +120,12 @@ defmodule JSONEncodeTest do
              ExJSON.encode(%{users: [%User{}]})
 
     pid = self()
-    assert ExJSON.encode(pid) == {:ok, "\"#{inspect(pid)}\""}
-    assert ExJSON.Encoder.encode(pid) == ExJSON.encode(pid)
+
+    assert {:error, %Protocol.UndefinedError{protocol: ExJSON.Encoder}} = ExJSON.encode(pid)
+
+    assert_raise Protocol.UndefinedError, fn ->
+      ExJSON.Encoder.encode(pid)
+    end
   end
 
   test "returns and propagates errors for invalid utf8 binaries and non-binary bitstrings" do
@@ -220,8 +224,6 @@ defmodule JSONEncodeTest do
   end
 
   test "encode_to_iodata/1 and encode_to_iodata!/1 match encode/1 and validate UTF-8" do
-    pid = self()
-
     terms = [
       nil,
       true,
@@ -244,8 +246,7 @@ defmodule JSONEncodeTest do
         "k" => "v",
         "u" => "é\n\"",
         "nested" => [%ExJSON.EncoderTestSupport.DerivedAll{id: 1, name: "John", inserted_at: nil}]
-      },
-      pid
+      }
     ]
 
     for term <- terms do
