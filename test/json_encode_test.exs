@@ -225,10 +225,10 @@ defmodule JSONEncodeTest do
       "a\né\"b\\c",
       "é\"b",
       "Rafaëlla 🇺🇸 ✭",
-      [1, 2, "", "x\ny", 3.5],
+      [1, 2, "", "x\ny", 3.5, nil, true, false, %{}],
       {1, :two, "three"},
       [a: 1, b: "ok"],
-      %{"k" => "v", "u" => "é\n\"", "nested" => [%User{}]},
+      %{"" => 1, "k" => "v", "u" => "é\n\"", "nested" => [%User{}]},
       pid
     ]
 

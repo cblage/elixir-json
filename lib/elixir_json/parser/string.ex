@@ -73,8 +73,12 @@ defmodule ElixirJSON.Parser.String do
         throw_bad_hex4(a, b, c, d, rest)
 
       (code &&& 0xF800) != 0xD800 ->
-        acc2 = append_prefix_utf8(acc, orig, start, len, code)
-        scan_esc_scan(rest, orig, start + len + 6, 0, acc2)
+        if len == 0 do
+          scan_u_more(rest, orig, start + 6, acc, code)
+        else
+          acc2 = <<acc::binary, binary_part(orig, start, len)::binary, code::utf8>>
+          scan_esc_scan(rest, orig, start + len + 6, 0, acc2)
+        end
 
       code <= 0xDBFF ->
         acc2 = append_prefix(acc, orig, start, len)
@@ -159,7 +163,7 @@ defmodule ElixirJSON.Parser.String do
   defp scan_esc_bs(rest, _orig, _start, _len, _acc),
     do: throw({:unexpected_token, <<?\\, rest::binary>>})
 
-  @compile {:inline, append_prefix: 4, append_prefix_byte: 5, append_prefix_utf8: 5}
+  @compile {:inline, append_prefix: 4, append_prefix_byte: 5, swar_safe7: 1}
   defp append_prefix(acc, _orig, _start, 0), do: acc
 
   defp append_prefix(acc, orig, start, len),
@@ -170,10 +174,12 @@ defmodule ElixirJSON.Parser.String do
   defp append_prefix_byte(acc, orig, start, len, byte),
     do: <<acc::binary, binary_part(orig, start, len)::binary, byte>>
 
-  defp append_prefix_utf8(acc, _orig, _start, 0, code), do: <<acc::binary, code::utf8>>
+  defp swar_safe7(w) do
+    w_low = w &&& @low7
 
-  defp append_prefix_utf8(acc, orig, start, len, code),
-    do: <<acc::binary, binary_part(orig, start, len)::binary, code::utf8>>
+    ((w_low + @add60_7 &&& bxor(w_low, @quot7) + @low7 &&& bxor(w_low, @bslh7) + @low7) ||| w) &&&
+      @high7
+  end
 
   defp scan_esc_low_surr(<<?\\, ?u, e, f, g, h, rest::binary>>, orig, pos, acc, high) do
     low = decode_hex4(e, f, g, h)
@@ -209,7 +215,7 @@ defmodule ElixirJSON.Parser.String do
         throw_bad_hex4(a, b, c, d, rest)
 
       (code &&& 0xF800) != 0xD800 ->
-        scan_esc_scan(rest, orig, pos + 6, 0, <<acc::binary, code::utf8>>)
+        scan_u_more(rest, orig, pos + 6, acc, code)
 
       code <= 0xDBFF ->
         scan_esc_low_surr(rest, orig, pos + 6, acc, code)
@@ -225,19 +231,89 @@ defmodule ElixirJSON.Parser.String do
   defp scan_esc_scan(<<?", rest::binary>>, _orig, pos, 0, acc),
     do: {acc, rest, pos + 1}
 
-  defp scan_esc_scan(<<w::56, rest::binary>> = bin, orig, start, len, acc) do
-    w_low = w &&& @low7
-    ok_q = (bxor(w_low, @quot7) + @low7 ||| w) &&& @high7
-    ok_b = ((w_low + @add60_7 &&& bxor(w_low, @bslh7) + @low7) ||| w) &&& @high7
+  defp scan_esc_scan(bin, orig, start, len, acc),
+    do: scan_esc_chunk(bin, orig, start, len, acc)
 
-    if (ok_q &&& ok_b) == @high7 do
-      scan_esc_scan(rest, orig, start, len + 7, acc)
+  defp scan_u_more(<<?\\, ?u, a2, b2, c2, d2, rest2::binary>> = r1, orig, pos, acc, c1) do
+    v2 = decode_hex4(a2, b2, c2, d2)
+
+    if v2 >= 0 and (v2 &&& 0xF800) != 0xD800 do
+      scan_u_tail(rest2, orig, pos + 6, acc, c1, v2)
+    else
+      scan_esc_scan(r1, orig, pos, 0, <<acc::binary, c1::utf8>>)
+    end
+  end
+
+  defp scan_u_more(rest, orig, pos, acc, c1),
+    do: scan_esc_scan(rest, orig, pos, 0, <<acc::binary, c1::utf8>>)
+
+  defp scan_u_tail(
+         <<?\\, ?u, a3, b3, c3, d3, ?\\, ?u, a4, b4, c4, d4, rest4::binary>> = r2,
+         orig,
+         pos,
+         acc,
+         c1,
+         c2
+       ) do
+    v3 = decode_hex4(a3, b3, c3, d3)
+    v4 = decode_hex4(a4, b4, c4, d4)
+
+    if v3 >= 0 and v4 >= 0 and (v3 &&& 0xF800) != 0xD800 and (v4 &&& 0xF800) != 0xD800 do
+      scan_esc_scan(
+        rest4,
+        orig,
+        pos + 12,
+        0,
+        <<acc::binary, c1::utf8, c2::utf8, v3::utf8, v4::utf8>>
+      )
+    else
+      scan_esc_scan(r2, orig, pos, 0, <<acc::binary, c1::utf8, c2::utf8>>)
+    end
+  end
+
+  defp scan_u_tail(<<?\\, ?u, a3, b3, c3, d3, rest3::binary>> = r2, orig, pos, acc, c1, c2) do
+    v3 = decode_hex4(a3, b3, c3, d3)
+
+    if v3 >= 0 and (v3 &&& 0xF800) != 0xD800 do
+      scan_esc_scan(rest3, orig, pos + 6, 0, <<acc::binary, c1::utf8, c2::utf8, v3::utf8>>)
+    else
+      scan_esc_scan(r2, orig, pos, 0, <<acc::binary, c1::utf8, c2::utf8>>)
+    end
+  end
+
+  defp scan_u_tail(rest, orig, pos, acc, c1, c2),
+    do: scan_esc_scan(rest, orig, pos, 0, <<acc::binary, c1::utf8, c2::utf8>>)
+
+  defp scan_esc_chunk(<<w::56, rest::binary>> = bin, orig, start, len, acc) do
+    if swar_safe7(w) == @high7 do
+      scan_esc_chunk14(rest, orig, start, len + 7, acc)
     else
       scan_esc_tail(bin, orig, start, len, acc)
     end
   end
 
-  defp scan_esc_scan(bin, orig, start, len, acc), do: scan_esc_tail(bin, orig, start, len, acc)
+  defp scan_esc_chunk(bin, orig, start, len, acc), do: scan_esc_tail(bin, orig, start, len, acc)
+
+  defp scan_esc_chunk14(<<w1::56, w2::56, rest::binary>> = bin, orig, start, len, acc) do
+    if (swar_safe7(w1) &&& swar_safe7(w2)) == @high7 do
+      scan_esc_chunk14(rest, orig, start, len + 14, acc)
+    else
+      scan_esc_chunk7(bin, orig, start, len, acc)
+    end
+  end
+
+  defp scan_esc_chunk14(bin, orig, start, len, acc),
+    do: scan_esc_chunk7(bin, orig, start, len, acc)
+
+  defp scan_esc_chunk7(<<w::56, rest::binary>> = bin, orig, start, len, acc) do
+    if swar_safe7(w) == @high7 do
+      scan_esc_chunk7(rest, orig, start, len + 7, acc)
+    else
+      scan_esc_tail(bin, orig, start, len, acc)
+    end
+  end
+
+  defp scan_esc_chunk7(bin, orig, start, len, acc), do: scan_esc_tail(bin, orig, start, len, acc)
 
   defp scan_esc_tail(<<c, rest::binary>>, orig, start, len, acc)
        when c >= 0x20 and c != ?" and c != ?\\,
