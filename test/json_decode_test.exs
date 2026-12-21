@@ -8,7 +8,7 @@ defmodule JSONDecodeTest do
     defmacro decodes(name, input, output) do
       quote do
         test "decodes " <> prefix(unquote(input)) <> unquote(name) do
-          decode_result = ElixirJSON.decode(unquote(input))
+          decode_result = ExJSON.decode(unquote(input))
 
           case decode_result do
             {:ok, actual} ->
@@ -27,7 +27,7 @@ defmodule JSONDecodeTest do
     defmacro cannot_decode(name, input, error_info) do
       quote do
         test "cannot decode " <> prefix(unquote(input)) <> unquote(name) do
-          decode_result = ElixirJSON.decode(unquote(input))
+          decode_result = ExJSON.decode(unquote(input))
 
           case decode_result do
             {:error, actual} ->
@@ -242,64 +242,64 @@ defmodule JSONDecodeTest do
     cannot_decode("truncated surrogate pair", "\"\\uD83D\\uDE", :unexpected_end_of_buffer)
 
     test "handles non-binary bitstrings, partial-prefix UTF-8, and decode!/1 parity" do
-      assert ElixirJSON.decode(<<1::1>>) == {:error, {:unexpected_token, <<1::1>>}}
-      assert ElixirJSON.Parser.String.parse(<<?", "ok", ?", 0xFF>>) == {:ok, "ok", <<0xFF>>}
+      assert ExJSON.decode(<<1::1>>) == {:error, {:unexpected_token, <<1::1>>}}
+      assert ExJSON.Parser.String.parse(<<?", "ok", ?", 0xFF>>) == {:ok, "ok", <<0xFF>>}
 
-      assert ElixirJSON.Parser.String.parse(<<?", 0xFF, ?">>) ==
+      assert ExJSON.Parser.String.parse(<<?", 0xFF, ?">>) ==
                {:error, {:unexpected_token, <<0xFF, ?">>}}
 
-      assert ElixirJSON.decode!("{\"ok\":[1,2.5,true,null]}") == %{"ok" => [1, 2.5, true, nil]}
-      assert ElixirJSON.decode!(~c"[1,2]") == [1, 2]
+      assert ExJSON.decode!("{\"ok\":[1,2.5,true,null]}") == %{"ok" => [1, 2.5, true, nil]}
+      assert ExJSON.decode!(~c"[1,2]") == [1, 2]
 
-      assert_raise ElixirJSON.Decoder.UnexpectedEndOfBufferError, fn ->
-        ElixirJSON.decode!("[1,")
+      assert_raise ExJSON.Decoder.UnexpectedEndOfBufferError, fn ->
+        ExJSON.decode!("[1,")
       end
 
-      assert_raise ElixirJSON.Decoder.UnexpectedTokenError, fn ->
-        ElixirJSON.decode!("{\"a\":1,}")
+      assert_raise ExJSON.Decoder.UnexpectedTokenError, fn ->
+        ExJSON.decode!("{\"a\":1,}")
       end
 
-      assert_raise ElixirJSON.Decoder.UnexpectedTokenError, fn ->
-        ElixirJSON.decode!(<<?", 0xFF, ?">>)
+      assert_raise ExJSON.Decoder.UnexpectedTokenError, fn ->
+        ExJSON.decode!(<<?", 0xFF, ?">>)
       end
     end
 
     test "handles borrow-free SWAR stop positions, adjacent #/quote bytes, and escape ordering" do
       for len <- 0..16 do
         s = String.duplicate("#", len)
-        assert ElixirJSON.decode!(~s({"#{s}":"#{s}","a":["#{s}"]})) == %{s => s, "a" => [s]}
+        assert ExJSON.decode!(~s({"#{s}":"#{s}","a":["#{s}"]})) == %{s => s, "a" => [s]}
       end
 
-      assert ElixirJSON.decode!(~s({"ab":"cd","e\\nf":"g\\nh"})) == %{
+      assert ExJSON.decode!(~s({"ab":"cd","e\\nf":"g\\nh"})) == %{
                "ab" => "cd",
                "e\nf" => "g\nh"
              }
 
-      assert ElixirJSON.decode!(~s(["ab","c\\nd","e#","f\\u272d"])) == [
+      assert ExJSON.decode!(~s(["ab","c\\nd","e#","f\\u272d"])) == [
                "ab",
                "c\nd",
                "e#",
                "f✭"
              ]
 
-      assert ElixirJSON.decode(~S({"a":"ok", "b":") <> <<0x01, ?">>) ==
+      assert ExJSON.decode(~S({"a":"ok", "b":") <> <<0x01, ?">>) ==
                {:error, {:unexpected_token, <<0x01, ?">>}}
 
-      assert ElixirJSON.decode(~S({"a":"x) <> <<0x1F>> <> ~S(y"})) ==
+      assert ExJSON.decode(~S({"a":"x) <> <<0x1F>> <> ~S(y"})) ==
                {:error, {:unexpected_token, <<0x1F>> <> ~S(y"})}}
 
-      assert ElixirJSON.decode!(~s({"k":"Rafaëlla","u":["Éloise","日本語","😍"]})) == %{
+      assert ExJSON.decode!(~s({"k":"Rafaëlla","u":["Éloise","日本語","😍"]})) == %{
                "k" => "Rafaëlla",
                "u" => ["Éloise", "日本語", "😍"]
              }
     end
 
     test "preserves last-key-wins on duplicate keys across small and large objects" do
-      assert ElixirJSON.decode!(~s({"a":1,"a":2})) == %{"a" => 2}
-      assert ElixirJSON.decode!(~s({"a":1,"b":2,"a":3})) == %{"a" => 3, "b" => 2}
-      assert ElixirJSON.decode!(~s({"a":1,"b":2,"c":3,"a":4})) == %{"a" => 4, "b" => 2, "c" => 3}
+      assert ExJSON.decode!(~s({"a":1,"a":2})) == %{"a" => 2}
+      assert ExJSON.decode!(~s({"a":1,"b":2,"a":3})) == %{"a" => 3, "b" => 2}
+      assert ExJSON.decode!(~s({"a":1,"b":2,"c":3,"a":4})) == %{"a" => 4, "b" => 2, "c" => 3}
 
-      assert ElixirJSON.decode!(~s({"a":1,"b":2,"c":3,"d":4,"e":5,"a":99})) == %{
+      assert ExJSON.decode!(~s({"a":1,"b":2,"c":3,"d":4,"e":5,"a":99})) == %{
                "a" => 99,
                "b" => 2,
                "c" => 3,
@@ -321,18 +321,18 @@ defmodule JSONDecodeTest do
 
       for raw <- floats do
         ref = :erlang.binary_to_float(raw)
-        got_obj = ElixirJSON.decode!(~s({"v":#{raw}}))["v"]
-        got_arr = hd(ElixirJSON.decode!("[#{raw}]"))
+        got_obj = ExJSON.decode!(~s({"v":#{raw}}))["v"]
+        got_arr = hd(ExJSON.decode!("[#{raw}]"))
         assert <<got_obj::float>> === <<ref::float>>
         assert <<got_arr::float>> === <<ref::float>>
       end
 
-      assert <<-0.0::float>> === <<ElixirJSON.decode!(~s({"v":-0.0}))["v"]::float>>
+      assert <<-0.0::float>> === <<ExJSON.decode!(~s({"v":-0.0}))["v"]::float>>
 
       pretty =
         "{\n    \"a\": \"x\", \n    \"b\": [\n      1,\n      2,\n      3,\n      4,\n      5\n    ],\n  \"c\": [\"p\"],\n  \"d\": [\"p\", \"q\"]\n  }"
 
-      assert ElixirJSON.decode!(pretty) == %{
+      assert ExJSON.decode!(pretty) == %{
                "a" => "x",
                "b" => [1, 2, 3, 4, 5],
                "c" => ["p"],
@@ -480,9 +480,9 @@ defmodule JSONDecodeTest do
     decodes("uppercase surrogate pair in bitstring", "\"\\uD83D\\uDE0D\"", "😍")
 
     test "Parser.Unicode handles uppercase surrogate pairs and rejects lone surrogates" do
-      assert ElixirJSON.Parser.Unicode.parse("\\uD83D\\uDE0D!") == {:ok, "😍", "!"}
-      assert ElixirJSON.Parser.Unicode.parse("\\uDC00") == {:error, {:unexpected_token, "DC00"}}
-      assert ElixirJSON.Parser.Unicode.parse("\\uD83D") == {:error, :unexpected_end_of_buffer}
+      assert ExJSON.Parser.Unicode.parse("\\uD83D\\uDE0D!") == {:ok, "😍", "!"}
+      assert ExJSON.Parser.Unicode.parse("\\uDC00") == {:error, {:unexpected_token, "DC00"}}
+      assert ExJSON.Parser.Unicode.parse("\\uD83D") == {:error, :unexpected_end_of_buffer}
     end
 
     decodes(
@@ -503,7 +503,7 @@ defmodule JSONDecodeTest do
   defmodule LoggerCases do
     use ExUnit.Case, async: false
     require Logger
-    import ElixirJSON.Logger
+    import ExJSON.Logger
 
     setup do
       original = Application.fetch_env(:json, :log_level)
@@ -520,15 +520,15 @@ defmodule JSONDecodeTest do
 
     test "allowed_levels and enabled? respect configured :log_level" do
       Application.put_env(:json, :log_level, :error)
-      assert ElixirJSON.Logger.allowed_levels() == [:error]
-      assert ElixirJSON.Logger.enabled?(:error)
-      refute ElixirJSON.Logger.enabled?(:warn)
-      refute ElixirJSON.Logger.enabled?(:info)
-      refute ElixirJSON.Logger.enabled?(:debug)
+      assert ExJSON.Logger.allowed_levels() == [:error]
+      assert ExJSON.Logger.enabled?(:error)
+      refute ExJSON.Logger.enabled?(:warn)
+      refute ExJSON.Logger.enabled?(:info)
+      refute ExJSON.Logger.enabled?(:debug)
 
       Application.put_env(:json, :log_level, :debug)
-      assert ElixirJSON.Logger.allowed_levels() == [:error, :warn, :info, :debug]
-      assert ElixirJSON.Logger.enabled?(:debug)
+      assert ExJSON.Logger.allowed_levels() == [:error, :warn, :info, :debug]
+      assert ExJSON.Logger.enabled?(:debug)
     end
 
     test "log macro does not evaluate message expression when disabled" do
@@ -549,12 +549,12 @@ defmodule JSONDecodeTest do
     test "decode!/1 logs malformed bitstrings and charlists safely when debug logging is enabled" do
       Application.put_env(:json, :log_level, :debug)
 
-      assert_raise ElixirJSON.Decoder.UnexpectedTokenError, fn ->
-        ElixirJSON.decode!(<<1::1>>)
+      assert_raise ExJSON.Decoder.UnexpectedTokenError, fn ->
+        ExJSON.decode!(<<1::1>>)
       end
 
-      assert_raise ElixirJSON.Decoder.UnexpectedTokenError, fn ->
-        ElixirJSON.decode!([?a, :b])
+      assert_raise ExJSON.Decoder.UnexpectedTokenError, fn ->
+        ExJSON.decode!([?a, :b])
       end
     end
   end

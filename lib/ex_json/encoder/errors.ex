@@ -1,18 +1,18 @@
-defmodule ElixirJSON.Decoder.Error do
+defmodule ExJSON.Decoder.Error do
   @moduledoc """
   Thrown when an unknown decoder error happens
   """
   defexception message: "Invalid JSON - unknown error"
 end
 
-defmodule ElixirJSON.Decoder.UnexpectedEndOfBufferError do
+defmodule ExJSON.Decoder.UnexpectedEndOfBufferError do
   @moduledoc """
   Thrown when the json payload is incomplete
   """
   defexception message: "Invalid JSON - unexpected end of buffer"
 end
 
-defmodule ElixirJSON.Decoder.UnexpectedTokenError do
+defmodule ExJSON.Decoder.UnexpectedTokenError do
   @moduledoc """
   Thrown when the json payload is invalid
   """
@@ -45,7 +45,7 @@ defmodule ElixirJSON.Decoder.UnexpectedTokenError do
   defp format_token(token), do: inspect(token)
 end
 
-defmodule ElixirJSON.Encoder.Error do
+defmodule ExJSON.Encoder.Error do
   @moduledoc """
   Thrown when an encoder error happens
   """

@@ -1,4 +1,4 @@
-defmodule ElixirJSON.MixProject do
+defmodule ExJSON.MixProject do
   use Mix.Project
 
   @version "1.4.1"
@@ -54,7 +54,7 @@ defmodule ElixirJSON.MixProject do
   defp docs do
     [
       main: "readme",
-      name: "ElixirJSON",
+      name: "ExJSON",
       source_ref: "v#{@version}",
       canonical: "https://hexdocs.pm/json",
       source_url: @source_url,

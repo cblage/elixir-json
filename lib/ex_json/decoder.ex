@@ -1,4 +1,4 @@
-defprotocol ElixirJSON.Decoder do
+defprotocol ExJSON.Decoder do
   @moduledoc """
   Defines the protocol required for converting raw JSON into Elixir terms
   """
@@ -10,31 +10,31 @@ defprotocol ElixirJSON.Decoder do
   def decode(bitstring_or_char_list)
 end
 
-defmodule ElixirJSON.Decoder.DefaultImplementations do
+defmodule ExJSON.Decoder.DefaultImplementations do
   @moduledoc false
 
   require Logger
-  import ElixirJSON.Logger
+  import ExJSON.Logger
 
-  defimpl ElixirJSON.Decoder, for: BitString do
+  defimpl ExJSON.Decoder, for: BitString do
     @moduledoc """
     JSON Decoder implementation for BitString values
     """
 
-    alias ElixirJSON.Parser, as: Parser
+    alias ExJSON.Parser, as: Parser
 
     @doc """
     decodes json in BitString format
 
     ## Examples
 
-        iex> ElixirJSON.Decoder.decode ""
+        iex> ExJSON.Decoder.decode ""
         {:error, :unexpected_end_of_buffer}
 
-        iex> ElixirJSON.Decoder.decode "face0ff"
+        iex> ExJSON.Decoder.decode "face0ff"
         {:error, {:unexpected_token, "face0ff"}}
 
-        iex> ElixirJSON.Decoder.decode "-hello"
+        iex> ExJSON.Decoder.decode "-hello"
         {:error, {:unexpected_token, "-hello"}}
 
     """
@@ -59,25 +59,25 @@ defmodule ElixirJSON.Decoder.DefaultImplementations do
     end
   end
 
-  defimpl ElixirJSON.Decoder, for: List do
+  defimpl ExJSON.Decoder, for: List do
     @moduledoc """
     JSON Decoder implementation for Charlist values
     """
 
-    alias ElixirJSON.Decoder, as: Decoder
+    alias ExJSON.Decoder, as: Decoder
 
     @doc """
     decodes json in BitString format
 
     ## Examples
 
-        iex> ElixirJSON.Decoder.decode ""
+        iex> ExJSON.Decoder.decode ""
         {:error, :unexpected_end_of_buffer}
 
-        iex> ElixirJSON.Decoder.decode "face0ff"
+        iex> ExJSON.Decoder.decode "face0ff"
         {:error, {:unexpected_token, "face0ff"}}
 
-        iex> ElixirJSON.Decoder.decode "-hello"
+        iex> ExJSON.Decoder.decode "-hello"
         {:error, {:unexpected_token, "-hello"}}
 
     """

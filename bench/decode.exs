@@ -58,7 +58,7 @@ end
 
 decode_jobs =
   %{
-    "ElixirJSON" => &ElixirJSON.decode!/1,
+    "ExJSON" => &ExJSON.decode!/1,
     "Jason" => &Jason.decode!/1
   }
   |> then(fn jobs ->

@@ -1,4 +1,4 @@
-defmodule ElixirJSON.Logger do
+defmodule ExJSON.Logger do
   @moduledoc """
   Exposes separate log level configuration so developers can set logging
   verbosity for json library
@@ -50,7 +50,7 @@ defmodule ElixirJSON.Logger do
     quote do
       level = unquote(level)
 
-      if ElixirJSON.Logger.enabled?(level) do
+      if ExJSON.Logger.enabled?(level) do
         Logger.log(level, unquote(message))
       else
         :ok

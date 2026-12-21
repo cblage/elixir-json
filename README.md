@@ -24,7 +24,7 @@ Encoding an Elixir type
   # true
   list[:key]
   # "this will be a value"
-  {status, result} = ElixirJSON.encode(list)
+  {status, result} = ExJSON.encode(list)
   # {:ok, "{\"key\":\"this will be a value\"}"}
   String.length(result)
   # 41
@@ -36,7 +36,7 @@ Decoding a list from a string that contains JSON
 	JSON decode a string into an Elixir list
   "
   json_input = "{\"key\":\"this will be a value\"}"
-  {status, list} = ElixirJSON.decode(json_input)
+  {status, list} = ExJSON.decode(json_input)
 	{:ok, %{"key" => "this will be a value"}}
   list[:key]
   # nil

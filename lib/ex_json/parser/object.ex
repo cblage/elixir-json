@@ -1,14 +1,14 @@
-defmodule ElixirJSON.Parser.Object do
+defmodule ExJSON.Parser.Object do
   @moduledoc """
   Implements a JSON Object Parser for Bitstring values
   """
 
   import Bitwise
 
-  alias ElixirJSON.Parser
-  alias ElixirJSON.Parser.Array, as: ArrayParser
-  alias ElixirJSON.Parser.Number, as: NumberParser
-  alias ElixirJSON.Parser.String, as: StringParser
+  alias ExJSON.Parser
+  alias ExJSON.Parser.Array, as: ArrayParser
+  alias ExJSON.Parser.Number, as: NumberParser
+  alias ExJSON.Parser.String, as: StringParser
 
   # Borrow-free 56-bit (7-byte) SWAR constants fit inside a 60-bit BEAM fixnum.
   @low7 0x7F7F7F7F7F7F7F
@@ -29,22 +29,22 @@ defmodule ElixirJSON.Parser.Object do
 
   ## Examples
 
-      iex> ElixirJSON.Parser.Object.parse ""
+      iex> ExJSON.Parser.Object.parse ""
       {:error, :unexpected_end_of_buffer}
 
-      iex> ElixirJSON.Parser.Object.parse "face0ff"
+      iex> ExJSON.Parser.Object.parse "face0ff"
       {:error, {:unexpected_token, "face0ff"}}
 
-      iex> ElixirJSON.Parser.Object.parse "[] "
+      iex> ExJSON.Parser.Object.parse "[] "
       {:error, {:unexpected_token, "[] "}}
 
-      iex> ElixirJSON.Parser.Object.parse "[]"
+      iex> ExJSON.Parser.Object.parse "[]"
       {:error, {:unexpected_token, "[]"}}
 
-      iex> ElixirJSON.Parser.Object.parse "[\\\"foo\\\", 1, 2, 1.5] lala"
+      iex> ExJSON.Parser.Object.parse "[\\\"foo\\\", 1, 2, 1.5] lala"
       {:error, {:unexpected_token, "[\\\"foo\\\", 1, 2, 1.5] lala"}}
 
-      iex> ElixirJSON.Parser.Object.parse "{\\\"result\\\": \\\"this will be a elixir result\\\"} lalal"
+      iex> ExJSON.Parser.Object.parse "{\\\"result\\\": \\\"this will be a elixir result\\\"} lalal"
       {:ok, Enum.into([{"result", "this will be a elixir result"}], Map.new), " lalal"}
   """
   defdelegate parse(json), to: Parser, as: :parse_object

@@ -1,15 +1,15 @@
-defmodule ElixirJSON do
+defmodule ExJSON do
   @moduledoc """
   Provides a RFC 7159, ECMA 404, and JSONTestSuite compliant JSON Encoder / Decoder
   """
 
   require Logger
 
-  import ElixirJSON.Logger
+  import ExJSON.Logger
 
-  alias ElixirJSON.Decoder
-  alias ElixirJSON.Encoder.Helpers
-  alias ElixirJSON.Parser
+  alias ExJSON.Decoder
+  alias ExJSON.Encoder.Helpers
+  alias ExJSON.Parser
 
   @vsn "1.0.2"
 
@@ -18,7 +18,7 @@ defmodule ElixirJSON do
 
   ## Examples
 
-      iex> ElixirJSON.encode([result: "this will be a JSON result"])
+      iex> ExJSON.encode([result: "this will be a JSON result"])
       {:ok, "{\\\"result\\\":\\\"this will be a JSON result\\\"}"}
 
   """
@@ -30,7 +30,7 @@ defmodule ElixirJSON do
 
   ## Examples
 
-      iex> ElixirJSON.encode!([result: "this will be a JSON result"])
+      iex> ExJSON.encode!([result: "this will be a JSON result"])
       "{\\\"result\\\":\\\"this will be a JSON result\\\"}"
 
   """
@@ -42,7 +42,7 @@ defmodule ElixirJSON do
 
   ## Examples
 
-      iex> {:ok, iodata} = ElixirJSON.encode_to_iodata([result: "this will be a JSON result"])
+      iex> {:ok, iodata} = ExJSON.encode_to_iodata([result: "this will be a JSON result"])
       iex> IO.iodata_to_binary(iodata)
       "{\\\"result\\\":\\\"this will be a JSON result\\\"}"
 
@@ -55,7 +55,7 @@ defmodule ElixirJSON do
 
   ## Examples
 
-      iex> ElixirJSON.encode_to_iodata!([result: "this will be a JSON result"]) |> IO.iodata_to_binary()
+      iex> ExJSON.encode_to_iodata!([result: "this will be a JSON result"]) |> IO.iodata_to_binary()
       "{\\\"result\\\":\\\"this will be a JSON result\\\"}"
 
   """
@@ -67,7 +67,7 @@ defmodule ElixirJSON do
 
   ## Examples
 
-      iex> ElixirJSON.decode("{\\\"result\\\":\\\"this will be an Elixir result\\\"}")
+      iex> ExJSON.decode("{\\\"result\\\":\\\"this will be an Elixir result\\\"}")
       {:ok, Enum.into([{"result", "this will be an Elixir result"}], Map.new)}
   """
   @spec decode(bitstring) :: {atom, term}
@@ -80,7 +80,7 @@ defmodule ElixirJSON do
 
   ## Examples
 
-      iex> ElixirJSON.decode!("{\\\"result\\\":\\\"this will be an Elixir result\\\"}")
+      iex> ExJSON.decode!("{\\\"result\\\":\\\"this will be an Elixir result\\\"}")
       Enum.into([{"result", "this will be an Elixir result"}], Map.new)
   """
   @spec decode!(bitstring) :: term
@@ -109,21 +109,21 @@ defmodule ElixirJSON do
           "#{__MODULE__}.decode!(#{inspect(bitstring_or_char_list)}) unexpected token #{inspect(tok)}"
         end)
 
-        raise ElixirJSON.Decoder.UnexpectedTokenError, token: tok
+        raise ExJSON.Decoder.UnexpectedTokenError, token: tok
 
       {:error, :unexpected_end_of_buffer} ->
         log(:debug, fn ->
           "#{__MODULE__}.decode!(#{inspect(bitstring_or_char_list)}) end of buffer"
         end)
 
-        raise ElixirJSON.Decoder.UnexpectedEndOfBufferError
+        raise ExJSON.Decoder.UnexpectedEndOfBufferError
 
       e ->
         log(:debug, fn ->
           "#{__MODULE__}.decode!(#{inspect(bitstring_or_char_list)}) an unknown problem occurred #{inspect(e)}"
         end)
 
-        raise ElixirJSON.Decoder.Error
+        raise ExJSON.Decoder.Error
     end
   end
 end

@@ -1,14 +1,14 @@
-defmodule ElixirJSON.Parser do
+defmodule ExJSON.Parser do
   @moduledoc """
   Implements a JSON Parser for Bitstring values
   """
 
   import Bitwise
 
-  alias ElixirJSON.Parser.Array, as: ArrayParser
-  alias ElixirJSON.Parser.Number, as: NumberParser
-  alias ElixirJSON.Parser.Object, as: ObjectParser
-  alias ElixirJSON.Parser.String, as: StringParser
+  alias ExJSON.Parser.Array, as: ArrayParser
+  alias ExJSON.Parser.Number, as: NumberParser
+  alias ExJSON.Parser.Object, as: ObjectParser
+  alias ExJSON.Parser.String, as: StringParser
 
   # Borrow-free 56-bit (7-byte) SWAR constants fit inside a 60-bit BEAM fixnum.
   @low7 0x7F7F7F7F7F7F7F
@@ -22,55 +22,55 @@ defmodule ElixirJSON.Parser do
 
   ## Examples
 
-      iex> ElixirJSON.Parser.parse ""
+      iex> ExJSON.Parser.parse ""
       {:error, :unexpected_end_of_buffer}
 
-      iex> ElixirJSON.Parser.parse "face0ff"
+      iex> ExJSON.Parser.parse "face0ff"
       {:error, {:unexpected_token, "face0ff"}}
 
-      iex> ElixirJSON.Parser.parse "-hello"
+      iex> ExJSON.Parser.parse "-hello"
       {:error, {:unexpected_token, "-hello"}}
 
-      iex> ElixirJSON.Parser.parse "129245"
+      iex> ExJSON.Parser.parse "129245"
       {:ok, 129245, ""}
 
-      iex> ElixirJSON.Parser.parse "7.something"
+      iex> ExJSON.Parser.parse "7.something"
       {:ok, 7, ".something"}
 
-      iex> ElixirJSON.Parser.parse "-88.22suffix"
+      iex> ExJSON.Parser.parse "-88.22suffix"
       {:ok, -88.22, "suffix"}
 
-      iex> ElixirJSON.Parser.parse "-12e4and then some"
+      iex> ExJSON.Parser.parse "-12e4and then some"
       {:ok, -1.2e+5, "and then some"}
 
-      iex> ElixirJSON.Parser.parse "7842490016E-12-and more"
+      iex> ExJSON.Parser.parse "7842490016E-12-and more"
       {:ok, 7.842490016e-3, "-and more"}
 
-      iex> ElixirJSON.Parser.parse "null"
+      iex> ExJSON.Parser.parse "null"
       {:ok, nil, ""}
 
-      iex> ElixirJSON.Parser.parse "false"
+      iex> ExJSON.Parser.parse "false"
       {:ok, false, ""}
 
-      iex> ElixirJSON.Parser.parse "true"
+      iex> ExJSON.Parser.parse "true"
       {:ok, true, ""}
 
-      iex> ElixirJSON.Parser.parse "\\\"7.something\\\""
+      iex> ExJSON.Parser.parse "\\\"7.something\\\""
       {:ok, "7.something", ""}
 
-      iex> ElixirJSON.Parser.parse "\\\"-88.22suffix\\\" foo bar"
+      iex> ExJSON.Parser.parse "\\\"-88.22suffix\\\" foo bar"
       {:ok, "-88.22suffix", " foo bar"}
 
-      iex> ElixirJSON.Parser.parse "\\\"star -> \\\\u272d <- star\\\""
+      iex> ExJSON.Parser.parse "\\\"star -> \\\\u272d <- star\\\""
       {:ok, "star -> ✭ <- star", ""}
 
-      iex> ElixirJSON.Parser.parse "[]"
+      iex> ExJSON.Parser.parse "[]"
       {:ok, [], ""}
 
-      iex> ElixirJSON.Parser.parse "[\\\"foo\\\", 1, 2, 1.5] lala"
+      iex> ExJSON.Parser.parse "[\\\"foo\\\", 1, 2, 1.5] lala"
       {:ok, ["foo", 1, 2, 1.5], " lala"}
 
-      iex> ElixirJSON.Parser.parse "{\\\"result\\\": \\\"this will be a elixir result\\\"} lalal"
+      iex> ExJSON.Parser.parse "{\\\"result\\\": \\\"this will be a elixir result\\\"} lalal"
       {:ok, Enum.into([{"result", "this will be a elixir result"}], Map.new), " lalal"}
   """
   def parse(bin) when is_binary(bin) do
@@ -97,10 +97,10 @@ defmodule ElixirJSON.Parser do
     finish_decode!(rest, val)
   catch
     :throw, :unexpected_end_of_buffer ->
-      raise ElixirJSON.Decoder.UnexpectedEndOfBufferError
+      raise ExJSON.Decoder.UnexpectedEndOfBufferError
 
     :throw, {:unexpected_token, token} ->
-      raise ElixirJSON.Decoder.UnexpectedTokenError, token: token
+      raise ExJSON.Decoder.UnexpectedTokenError, token: token
   end
 
   @doc false
@@ -149,7 +149,7 @@ defmodule ElixirJSON.Parser do
   defp finish_decode!(<<>>, val), do: val
 
   defp finish_decode!(other, _val),
-    do: raise(ElixirJSON.Decoder.UnexpectedTokenError, token: other)
+    do: raise(ExJSON.Decoder.UnexpectedTokenError, token: other)
 
   # Top-level value dispatch (parse_value skips leading whitespace; parse_value_strict does not).
   defp parse_value(<<ws, rest::binary>>, orig, pos) when ws in [?\s, ?\n, ?\r, ?\t],

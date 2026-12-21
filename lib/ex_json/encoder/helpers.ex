@@ -1,11 +1,11 @@
-defmodule ElixirJSON.Encoder.Helpers do
+defmodule ExJSON.Encoder.Helpers do
   @moduledoc """
-  Helper functions for ElixirJSON.Encoder
+  Helper functions for ExJSON.Encoder
   """
 
   import Bitwise
 
-  alias ElixirJSON.Encoder
+  alias ExJSON.Encoder
 
   @check_pattern_key {__MODULE__, :check_pattern}
   @escape_pattern_key {__MODULE__, :escape_pattern}
@@ -29,46 +29,46 @@ defmodule ElixirJSON.Encoder.Helpers do
 
   @doc """
   Encodes an Elixir term into a JSON binary using direct built-in dispatch with
-  `ElixirJSON.Encoder` protocol fallback for structs and other terms.
+  `ExJSON.Encoder` protocol fallback for structs and other terms.
   """
   @spec encode(term) :: {:ok, binary} | {:error, term}
   def encode(term) do
     {:ok, :erlang.iolist_to_binary(encode_iodata(term, check_pattern()))}
   catch
-    :throw, {:elixir_json_encode_error, reason} -> {:error, reason}
+    :throw, {:ex_json_encode_error, reason} -> {:error, reason}
   end
 
   @doc """
-  Encodes an Elixir term into a JSON binary, raising `ElixirJSON.Encoder.Error` on failure.
+  Encodes an Elixir term into a JSON binary, raising `ExJSON.Encoder.Error` on failure.
   """
   @spec encode!(term) :: binary
   def encode!(term) do
     :erlang.iolist_to_binary(encode_iodata(term, check_pattern()))
   catch
-    :throw, {:elixir_json_encode_error, reason} ->
-      raise ElixirJSON.Encoder.Error, error_info: reason
+    :throw, {:ex_json_encode_error, reason} ->
+      raise ExJSON.Encoder.Error, error_info: reason
   end
 
   @doc """
   Encodes an Elixir term into JSON iodata using direct built-in dispatch with
-  `ElixirJSON.Encoder` protocol fallback for structs and other terms.
+  `ExJSON.Encoder` protocol fallback for structs and other terms.
   """
   @spec encode_to_iodata(term) :: {:ok, iodata} | {:error, term}
   def encode_to_iodata(term) do
     {:ok, encode_iodata(term, check_pattern())}
   catch
-    :throw, {:elixir_json_encode_error, reason} -> {:error, reason}
+    :throw, {:ex_json_encode_error, reason} -> {:error, reason}
   end
 
   @doc """
-  Encodes an Elixir term into JSON iodata, raising `ElixirJSON.Encoder.Error` on failure.
+  Encodes an Elixir term into JSON iodata, raising `ExJSON.Encoder.Error` on failure.
   """
   @spec encode_to_iodata!(term) :: iodata
   def encode_to_iodata!(term) do
     encode_iodata(term, check_pattern())
   catch
-    :throw, {:elixir_json_encode_error, reason} ->
-      raise ElixirJSON.Encoder.Error, error_info: reason
+    :throw, {:ex_json_encode_error, reason} ->
+      raise ExJSON.Encoder.Error, error_info: reason
   end
 
   @doc false
@@ -78,7 +78,7 @@ defmodule ElixirJSON.Encoder.Helpers do
   def encode_string(binary) when is_binary(binary) do
     {:ok, :erlang.iolist_to_binary([?", escape_inner(binary, check_pattern()), ?"])}
   catch
-    :throw, {:elixir_json_encode_error, reason} -> {:error, reason}
+    :throw, {:ex_json_encode_error, reason} -> {:error, reason}
   end
 
   @doc """
@@ -90,7 +90,7 @@ defmodule ElixirJSON.Encoder.Helpers do
   def enum_encode(list) when is_list(list) do
     {:ok, :erlang.iolist_to_binary(encode_array(list, check_pattern()))}
   catch
-    :throw, {:elixir_json_encode_error, reason} -> {:error, reason}
+    :throw, {:ex_json_encode_error, reason} -> {:error, reason}
   end
 
   def enum_encode(coll) do
@@ -109,7 +109,7 @@ defmodule ElixirJSON.Encoder.Helpers do
   def dict_encode(map) when is_map(map) and not is_struct(map) do
     {:ok, :erlang.iolist_to_binary(encode_map(map, check_pattern()))}
   catch
-    :throw, {:elixir_json_encode_error, reason} -> {:error, reason}
+    :throw, {:ex_json_encode_error, reason} -> {:error, reason}
   end
 
   def dict_encode([]), do: {:ok, "{}"}
@@ -117,7 +117,7 @@ defmodule ElixirJSON.Encoder.Helpers do
   def dict_encode(list) when is_list(list) do
     {:ok, :erlang.iolist_to_binary(encode_pairs(list, check_pattern()))}
   catch
-    :throw, {:elixir_json_encode_error, reason} -> {:error, reason}
+    :throw, {:ex_json_encode_error, reason} -> {:error, reason}
   end
 
   def dict_encode(coll) do
@@ -236,7 +236,7 @@ defmodule ElixirJSON.Encoder.Helpers do
   end
 
   defp encode_iodata(bitstring, _cc) when is_bitstring(bitstring) do
-    throw({:elixir_json_encode_error, :invalid_bitstring})
+    throw({:ex_json_encode_error, :invalid_bitstring})
   end
 
   defp encode_iodata(term, _cc) do
@@ -245,17 +245,17 @@ defmodule ElixirJSON.Encoder.Helpers do
         validate_custom_utf8!(encoded)
 
       {:error, reason} ->
-        throw({:elixir_json_encode_error, reason})
+        throw({:ex_json_encode_error, reason})
 
       other ->
-        throw({:elixir_json_encode_error, other})
+        throw({:ex_json_encode_error, other})
     end
   end
 
   defp validate_custom_utf8!(encoded) do
     case :unicode.characters_to_binary(encoded) do
       ^encoded -> encoded
-      _ -> throw({:elixir_json_encode_error, :invalid_utf8})
+      _ -> throw({:ex_json_encode_error, :invalid_utf8})
     end
   end
 
@@ -617,7 +617,7 @@ defmodule ElixirJSON.Encoder.Helpers do
         if len == 0, do: [rest_io], else: [binary_part(orig, start, len), rest_io]
 
       _ ->
-        throw({:elixir_json_encode_error, :invalid_utf8})
+        throw({:ex_json_encode_error, :invalid_utf8})
     end
   end
 
@@ -635,7 +635,7 @@ defmodule ElixirJSON.Encoder.Helpers do
 
     case :unicode.characters_to_binary(tail) do
       ^tail -> escape_bulk_matches(binary, tail, pos)
-      _ -> throw({:elixir_json_encode_error, :invalid_utf8})
+      _ -> throw({:ex_json_encode_error, :invalid_utf8})
     end
   end
 

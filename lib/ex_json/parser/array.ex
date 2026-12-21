@@ -1,14 +1,14 @@
-defmodule ElixirJSON.Parser.Array do
+defmodule ExJSON.Parser.Array do
   @moduledoc """
   Implements a JSON Array Parser for Bitstring values
   """
 
   import Bitwise
 
-  alias ElixirJSON.Parser
-  alias ElixirJSON.Parser.Number, as: NumberParser
-  alias ElixirJSON.Parser.Object, as: ObjectParser
-  alias ElixirJSON.Parser.String, as: StringParser
+  alias ExJSON.Parser
+  alias ExJSON.Parser.Number, as: NumberParser
+  alias ExJSON.Parser.Object, as: ObjectParser
+  alias ExJSON.Parser.String, as: StringParser
 
   @low7 0x7F7F7F7F7F7F7F
   @high7 0x80808080808080
@@ -24,22 +24,22 @@ defmodule ElixirJSON.Parser.Array do
 
   ## Examples
 
-      iex> ElixirJSON.Parser.Array.parse ""
+      iex> ExJSON.Parser.Array.parse ""
       {:error, :unexpected_end_of_buffer}
 
-      iex> ElixirJSON.Parser.Array.parse "[1, 2 "
+      iex> ExJSON.Parser.Array.parse "[1, 2 "
       {:error, :unexpected_end_of_buffer}
 
-      iex> ElixirJSON.Parser.Array.parse "face0ff"
+      iex> ExJSON.Parser.Array.parse "face0ff"
       {:error, {:unexpected_token, "face0ff"}}
 
-      iex> ElixirJSON.Parser.Array.parse "[] lala"
+      iex> ExJSON.Parser.Array.parse "[] lala"
       {:ok, [], " lala"}
 
-      iex> ElixirJSON.Parser.Array.parse "[]"
+      iex> ExJSON.Parser.Array.parse "[]"
       {:ok, [], ""}
 
-      iex> ElixirJSON.Parser.Array.parse "[\\\"foo\\\", 1, 2, 1.5] lala"
+      iex> ExJSON.Parser.Array.parse "[\\\"foo\\\", 1, 2, 1.5] lala"
       {:ok, ["foo", 1, 2, 1.5], " lala"}
   """
   defdelegate parse(json), to: Parser, as: :parse_array

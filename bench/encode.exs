@@ -67,7 +67,7 @@ iodata_mode? = System.get_env("BENCH_IODATA") in ["1", "true"]
 encode_jobs =
   if iodata_mode? do
     %{
-      "ElixirJSON" => &ElixirJSON.encode_to_iodata!/1,
+      "ExJSON" => &ExJSON.encode_to_iodata!/1,
       "Jason" => &Jason.encode_to_iodata!/1
     }
     |> then(fn jobs ->
@@ -79,7 +79,7 @@ encode_jobs =
     end)
   else
     %{
-      "ElixirJSON" => &ElixirJSON.encode!/1,
+      "ExJSON" => &ExJSON.encode!/1,
       "Jason" => &Jason.encode!/1
     }
     |> then(fn jobs ->

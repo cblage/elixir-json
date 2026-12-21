@@ -1,4 +1,4 @@
-defmodule ElixirJSON.Parser.Unicode do
+defmodule ExJSON.Parser.Unicode do
   @moduledoc """
   Implements a JSON Unicode Parser for Bitstring values
   """
@@ -11,13 +11,13 @@ defmodule ElixirJSON.Parser.Unicode do
 
   ## Examples
 
-      iex> ElixirJSON.Parser.parse ""
+      iex> ExJSON.Parser.parse ""
       {:error, :unexpected_end_of_buffer}
 
-      iex> ElixirJSON.Parser.parse "face0ff"
+      iex> ExJSON.Parser.parse "face0ff"
       {:error, {:unexpected_token, "face0ff"}}
 
-      iex> ElixirJSON.Parser.parse "-hello"
+      iex> ExJSON.Parser.parse "-hello"
       {:error, {:unexpected_token, "-hello"}}
 
   """

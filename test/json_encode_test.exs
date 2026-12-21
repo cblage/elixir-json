@@ -4,18 +4,18 @@ defmodule JSONEncodeTest do
   use ExUnit.Case, async: true
 
   test "convert keyword with string into correct JSON" do
-    assert ElixirJSON.encode(result: "this will be a elixir result") ==
+    assert ExJSON.encode(result: "this will be a elixir result") ==
              {:ok, "{\"result\":\"this will be a elixir result\"}"}
   end
 
   test "convert keyword with charlist into correct JSON" do
-    assert ElixirJSON.encode(result: ~c"this will not be a string") ==
+    assert ExJSON.encode(result: ~c"this will not be a string") ==
              {:ok,
               "{\"result\":[116,104,105,115,32,119,105,108,108,32,110,111,116,32,98,101,32,97,32,115,116,114,105,110,103]}"}
   end
 
   test "convert complex keyword into correct JSON" do
-    assert ElixirJSON.encode(
+    assert ExJSON.encode(
              this_is_null: nil,
              this_is_false: false,
              this_is_a_number: 1234,
@@ -47,9 +47,9 @@ defmodule JSONEncodeTest do
         sub_sub_object: [woot: 123]
       )
 
-    assert {:ok, encoded} = ElixirJSON.encode(acc)
+    assert {:ok, encoded} = ExJSON.encode(acc)
 
-    assert ElixirJSON.decode(encoded) ==
+    assert ExJSON.decode(encoded) ==
              {:ok,
               %{
                 "array" => ["a", "b", "c"],
@@ -66,16 +66,16 @@ defmodule JSONEncodeTest do
   end
 
   test "convert keyword with '\\' into correct JSON" do
-    assert ElixirJSON.encode(result: "\\n") == {:ok, "{\"result\":\"\\\\n\"}"}
+    assert ExJSON.encode(result: "\\n") == {:ok, "{\"result\":\"\\\\n\"}"}
   end
 
   test "convert keyword with '/' into correct JSON" do
-    assert ElixirJSON.encode(result: "foo/") == {:ok, "{\"result\":\"foo/\"}"}
+    assert ExJSON.encode(result: "foo/") == {:ok, "{\"result\":\"foo/\"}"}
   end
 
   test "convert maps into correct JSON" do
-    assert {:ok, encoded} = ElixirJSON.encode(%{a: 1, b: %{b1: 21}})
-    assert ElixirJSON.decode(encoded) == {:ok, %{"a" => 1, "b" => %{"b1" => 21}}}
+    assert {:ok, encoded} = ExJSON.encode(%{a: 1, b: %{b1: 21}})
+    assert ExJSON.decode(encoded) == {:ok, %{"a" => 1, "b" => %{"b1" => 21}}}
   end
 
   # Simple struct for testing
@@ -84,32 +84,32 @@ defmodule JSONEncodeTest do
   end
 
   test "convert a default struct into correct JSON" do
-    assert {:ok, encoded} = ElixirJSON.encode(%User{})
+    assert {:ok, encoded} = ExJSON.encode(%User{})
 
-    assert ElixirJSON.decode(encoded) ==
+    assert ExJSON.decode(encoded) ==
              {:ok, %{"__struct__" => "Elixir.JSONEncodeTest.User", "age" => 27, "name" => "John"}}
   end
 
   test "convert floats, tuples, empty containers, and utf8 strings into correct JSON" do
-    assert ElixirJSON.encode(0.0) == {:ok, "0.0"}
-    assert ElixirJSON.encode(13.37) == {:ok, "13.37"}
-    assert ElixirJSON.encode({}) == {:ok, "[]"}
-    assert ElixirJSON.encode({1, :two, "three"}) == {:ok, "[1,\"two\",\"three\"]"}
-    assert ElixirJSON.encode(%{}) == {:ok, "{}"}
-    assert ElixirJSON.encode([]) == {:ok, "[]"}
-    assert ElixirJSON.encode("Rafaëlla 🇺🇸 ✭") == {:ok, "\"Rafaëlla 🇺🇸 ✭\""}
+    assert ExJSON.encode(0.0) == {:ok, "0.0"}
+    assert ExJSON.encode(13.37) == {:ok, "13.37"}
+    assert ExJSON.encode({}) == {:ok, "[]"}
+    assert ExJSON.encode({1, :two, "three"}) == {:ok, "[1,\"two\",\"three\"]"}
+    assert ExJSON.encode(%{}) == {:ok, "{}"}
+    assert ExJSON.encode([]) == {:ok, "[]"}
+    assert ExJSON.encode("Rafaëlla 🇺🇸 ✭") == {:ok, "\"Rafaëlla 🇺🇸 ✭\""}
   end
 
   test "escapes quotes, backslashes, and ascii control characters" do
     input = "\"\\\b\f\n\r\t" <> <<0x00, 0x0B, 0x1F>>
-    assert ElixirJSON.encode(input) == {:ok, "\"\\\"\\\\\\b\\f\\n\\r\\t\\u0000\\u000B\\u001F\""}
-    assert ElixirJSON.decode!(ElixirJSON.encode!(input)) == input
+    assert ExJSON.encode(input) == {:ok, "\"\\\"\\\\\\b\\f\\n\\r\\t\\u0000\\u000B\\u001F\""}
+    assert ExJSON.decode!(ExJSON.encode!(input)) == input
   end
 
-  test "delegates structs and non-built-in terms through ElixirJSON.Encoder protocol fallback" do
-    assert {:ok, encoded} = ElixirJSON.encode(%{users: [%User{}]})
+  test "delegates structs and non-built-in terms through ExJSON.Encoder protocol fallback" do
+    assert {:ok, encoded} = ExJSON.encode(%{users: [%User{}]})
 
-    assert ElixirJSON.decode(encoded) ==
+    assert ExJSON.decode(encoded) ==
              {:ok,
               %{
                 "users" => [
@@ -118,28 +118,28 @@ defmodule JSONEncodeTest do
               }}
 
     pid = self()
-    assert ElixirJSON.encode(pid) == {:ok, "\"#{inspect(pid)}\""}
-    assert ElixirJSON.Encoder.encode(pid) == ElixirJSON.encode(pid)
+    assert ExJSON.encode(pid) == {:ok, "\"#{inspect(pid)}\""}
+    assert ExJSON.Encoder.encode(pid) == ExJSON.encode(pid)
   end
 
   test "returns and propagates errors for invalid utf8 binaries and non-binary bitstrings" do
-    assert ElixirJSON.encode(<<0xFF>>) == {:error, :invalid_utf8}
-    assert ElixirJSON.Encoder.encode(<<0xFF>>) == {:error, :invalid_utf8}
-    assert ElixirJSON.encode(%{nested: [<<0xFF>>]}) == {:error, :invalid_utf8}
-    assert ElixirJSON.encode(<<1::1>>) == {:error, :invalid_bitstring}
-    assert ElixirJSON.Encoder.encode(<<1::1>>) == {:error, :invalid_bitstring}
-    assert ElixirJSON.encode([<<1::1>>]) == {:error, :invalid_bitstring}
+    assert ExJSON.encode(<<0xFF>>) == {:error, :invalid_utf8}
+    assert ExJSON.Encoder.encode(<<0xFF>>) == {:error, :invalid_utf8}
+    assert ExJSON.encode(%{nested: [<<0xFF>>]}) == {:error, :invalid_utf8}
+    assert ExJSON.encode(<<1::1>>) == {:error, :invalid_bitstring}
+    assert ExJSON.Encoder.encode(<<1::1>>) == {:error, :invalid_bitstring}
+    assert ExJSON.encode([<<1::1>>]) == {:error, :invalid_bitstring}
 
-    assert_raise ElixirJSON.Encoder.Error, ~r/invalid_utf8/, fn ->
-      ElixirJSON.encode!(%{nested: <<0xFF>>})
+    assert_raise ExJSON.Encoder.Error, ~r/invalid_utf8/, fn ->
+      ExJSON.encode!(%{nested: <<0xFF>>})
     end
 
-    assert_raise ElixirJSON.Encoder.Error, ~r/invalid_bitstring/, fn ->
-      ElixirJSON.encode!(<<1::1>>)
+    assert_raise ExJSON.Encoder.Error, ~r/invalid_bitstring/, fn ->
+      ExJSON.encode!(<<1::1>>)
     end
   end
 
-  test "direct ElixirJSON.Encoder.encode/1 matches ElixirJSON.encode/1 for built-in types" do
+  test "direct ExJSON.Encoder.encode/1 matches ExJSON.encode/1 for built-in types" do
     for term <- [
           nil,
           true,
@@ -154,7 +154,7 @@ defmodule JSONEncodeTest do
           [a: 1],
           %{a: 1}
         ] do
-      assert ElixirJSON.Encoder.encode(term) == ElixirJSON.encode(term)
+      assert ExJSON.Encoder.encode(term) == ExJSON.encode(term)
     end
   end
 
@@ -168,15 +168,15 @@ defmodule JSONEncodeTest do
           "\n" <> String.duplicate("a", 80) <> "\"\"\\" <> String.duplicate("b", 80) <> "\n",
           String.duplicate("a", 20) <> "\n" <> String.duplicate("π", 40) <> "\"end"
         ] do
-      encoded = ElixirJSON.encode!(str)
-      assert ElixirJSON.decode!(encoded) == str
-      assert IO.iodata_to_binary(ElixirJSON.encode_to_iodata!(str)) == encoded
+      encoded = ExJSON.encode!(str)
+      assert ExJSON.decode!(encoded) == str
+      assert IO.iodata_to_binary(ExJSON.encode_to_iodata!(str)) == encoded
     end
 
-    assert ElixirJSON.encode(%{"a\"b\nc" => 1}) == {:ok, "{\"a\\\"b\\nc\":1}"}
-    assert ElixirJSON.encode(%{:"a\"b" => 1}) == {:ok, "{\"a\\\"b\":1}"}
-    assert ElixirJSON.encode(%{nil => 1}) == {:ok, "{null:1}"}
-    assert ElixirJSON.encode([{:a, 1}, 2]) == {:ok, "[[\"a\",1],2]"}
+    assert ExJSON.encode(%{"a\"b\nc" => 1}) == {:ok, "{\"a\\\"b\\nc\":1}"}
+    assert ExJSON.encode(%{:"a\"b" => 1}) == {:ok, "{\"a\\\"b\":1}"}
+    assert ExJSON.encode(%{nil => 1}) == {:ok, "{null:1}"}
+    assert ExJSON.encode([{:a, 1}, 2]) == {:ok, "[[\"a\",1],2]"}
   end
 
   test "rejects malformed UTF-8 sequences across values, keys, and adjacent elements" do
@@ -190,7 +190,7 @@ defmodule JSONEncodeTest do
     ]
 
     for input <- invalid_inputs do
-      assert ElixirJSON.encode(input) == {:error, :invalid_utf8}
+      assert ExJSON.encode(input) == {:error, :invalid_utf8}
     end
   end
 
@@ -206,15 +206,15 @@ defmodule JSONEncodeTest do
       "arr" => ["", "x\ny", 1, 2.5, nil, true, false]
     }
 
-    assert ElixirJSON.decode!(ElixirJSON.encode!(term)) == term
+    assert ExJSON.decode!(ExJSON.encode!(term)) == term
 
     kw = [empty: "", str: "a\"b", int: 7, flt: 0.25, n: nil, t: true, f: false]
 
-    assert ElixirJSON.encode!(kw) ==
+    assert ExJSON.encode!(kw) ==
              ~s({"empty":"","str":"a\\"b","int":7,"flt":0.25,"n":null,"t":true,"f":false})
 
-    assert ElixirJSON.encode(%{"ok" => <<0xFF>>}) == {:error, :invalid_utf8}
-    assert ElixirJSON.encode(["ok", <<0xFF>>]) == {:error, :invalid_utf8}
+    assert ExJSON.encode(%{"ok" => <<0xFF>>}) == {:error, :invalid_utf8}
+    assert ExJSON.encode(["ok", <<0xFF>>]) == {:error, :invalid_utf8}
   end
 
   test "encode_to_iodata/1 and encode_to_iodata!/1 match encode/1 and validate UTF-8" do
@@ -242,9 +242,9 @@ defmodule JSONEncodeTest do
     ]
 
     for term <- terms do
-      {:ok, iodata} = ElixirJSON.encode_to_iodata(term)
-      assert IO.iodata_to_binary(iodata) == ElixirJSON.encode!(term)
-      assert IO.iodata_to_binary(ElixirJSON.encode_to_iodata!(term)) == ElixirJSON.encode!(term)
+      {:ok, iodata} = ExJSON.encode_to_iodata(term)
+      assert IO.iodata_to_binary(iodata) == ExJSON.encode!(term)
+      assert IO.iodata_to_binary(ExJSON.encode_to_iodata!(term)) == ExJSON.encode!(term)
     end
 
     for invalid <- [
@@ -261,19 +261,19 @@ defmodule JSONEncodeTest do
           {<<0xFF>>},
           %User{name: <<0xFF>>}
         ] do
-      assert ElixirJSON.encode_to_iodata(invalid) == {:error, :invalid_utf8}
-      assert ElixirJSON.encode(invalid) == {:error, :invalid_utf8}
+      assert ExJSON.encode_to_iodata(invalid) == {:error, :invalid_utf8}
+      assert ExJSON.encode(invalid) == {:error, :invalid_utf8}
 
-      assert_raise ElixirJSON.Encoder.Error, ~r/invalid_utf8/, fn ->
-        ElixirJSON.encode_to_iodata!(invalid)
+      assert_raise ExJSON.Encoder.Error, ~r/invalid_utf8/, fn ->
+        ExJSON.encode_to_iodata!(invalid)
       end
     end
 
     for bad_bits <- [<<1::1>>, [<<1::1>>], %User{name: <<1::1>>}] do
-      assert ElixirJSON.encode_to_iodata(bad_bits) == {:error, :invalid_bitstring}
+      assert ExJSON.encode_to_iodata(bad_bits) == {:error, :invalid_bitstring}
 
-      assert_raise ElixirJSON.Encoder.Error, ~r/invalid_bitstring/, fn ->
-        ElixirJSON.encode_to_iodata!(bad_bits)
+      assert_raise ExJSON.Encoder.Error, ~r/invalid_bitstring/, fn ->
+        ExJSON.encode_to_iodata!(bad_bits)
       end
     end
   end
@@ -282,10 +282,10 @@ defmodule JSONEncodeTest do
     for len <- 1..8, byte <- [0x00, 0x08, 0x0A, 0x1F, 0x20, ?!, ?", ?#, ?[, ?\\, ?], 0x7F] do
       for pos <- 0..(len - 1) do
         s = String.duplicate("a", pos) <> <<byte>> <> String.duplicate("a", len - pos - 1)
-        encoded = ElixirJSON.encode!(s)
-        iodata = ElixirJSON.encode_to_iodata!(s)
+        encoded = ExJSON.encode!(s)
+        iodata = ExJSON.encode_to_iodata!(s)
         assert IO.iodata_to_binary(iodata) == encoded
-        assert ElixirJSON.decode!(encoded) == s
+        assert ExJSON.decode!(encoded) == s
       end
     end
   end
@@ -295,19 +295,19 @@ defmodule JSONEncodeTest do
 
     for n <- ints do
       expected = Integer.to_string(n)
-      assert ElixirJSON.encode!(n) == expected
-      assert IO.iodata_to_binary(ElixirJSON.encode_to_iodata!(n)) == expected
-      assert ElixirJSON.encode!([n, n]) == "[#{expected},#{expected}]"
+      assert ExJSON.encode!(n) == expected
+      assert IO.iodata_to_binary(ExJSON.encode_to_iodata!(n)) == expected
+      assert ExJSON.encode!([n, n]) == "[#{expected},#{expected}]"
 
-      assert IO.iodata_to_binary(ElixirJSON.encode_to_iodata!([n, n])) ==
+      assert IO.iodata_to_binary(ExJSON.encode_to_iodata!([n, n])) ==
                "[#{expected},#{expected}]"
 
-      assert ElixirJSON.encode!(%{"n" => n}) == ~s({"n":#{expected}})
+      assert ExJSON.encode!(%{"n" => n}) == ~s({"n":#{expected}})
 
-      assert IO.iodata_to_binary(ElixirJSON.encode_to_iodata!(%{"n" => n})) ==
+      assert IO.iodata_to_binary(ExJSON.encode_to_iodata!(%{"n" => n})) ==
                ~s({"n":#{expected}})
 
-      assert ElixirJSON.encode!(n: n) == ~s({"n":#{expected}})
+      assert ExJSON.encode!(n: n) == ~s({"n":#{expected}})
     end
   end
 
@@ -332,16 +332,16 @@ defmodule JSONEncodeTest do
     ]
 
     for s <- cases do
-      encoded = ElixirJSON.encode!(s)
-      iodata = ElixirJSON.encode_to_iodata!(s)
+      encoded = ExJSON.encode!(s)
+      iodata = ExJSON.encode_to_iodata!(s)
       assert IO.iodata_to_binary(iodata) == encoded
-      assert ElixirJSON.decode!(encoded) == s
+      assert ExJSON.decode!(encoded) == s
     end
 
     for offset <- [0, 7, 14, 28, 70] do
       bad = "\n" <> String.duplicate("a", offset) <> <<0xFF>> <> String.duplicate("b", 70)
-      assert ElixirJSON.encode(bad) == {:error, :invalid_utf8}
-      assert ElixirJSON.encode_to_iodata(bad) == {:error, :invalid_utf8}
+      assert ExJSON.encode(bad) == {:error, :invalid_utf8}
+      assert ExJSON.encode_to_iodata(bad) == {:error, :invalid_utf8}
     end
   end
 
@@ -349,28 +349,28 @@ defmodule JSONEncodeTest do
     # Pure ASCII lengths across 27/28/35/42/49/55/56/63/64 byte chunk boundaries
     for len <- [27, 28, 29, 34, 35, 41, 42, 48, 49, 55, 56, 57, 63, 64] do
       s = String.duplicate("a", len)
-      assert ElixirJSON.encode!(s) == "\"" <> s <> "\""
-      assert IO.iodata_to_binary(ElixirJSON.encode_to_iodata!(s)) == "\"" <> s <> "\""
+      assert ExJSON.encode!(s) == "\"" <> s <> "\""
+      assert IO.iodata_to_binary(ExJSON.encode_to_iodata!(s)) == "\"" <> s <> "\""
     end
 
     # Escapes and multi-byte UTF-8 at every byte offset across 28+14+7+6-byte chunks
     for pos <- [0, 1, 6, 7, 13, 14, 20, 21, 27, 28, 34, 35, 41, 42, 48, 49, 54, 55] do
       for insert <- [<<0x00>>, <<0x1F>>, "\"", "\\", "\n", "é", "🚀"] do
         s = String.duplicate("a", pos) <> insert <> String.duplicate("b", 56 - pos)
-        encoded = ElixirJSON.encode!(s)
-        assert IO.iodata_to_binary(ElixirJSON.encode_to_iodata!(s)) == encoded
-        assert ElixirJSON.decode!(encoded) == s
+        encoded = ExJSON.encode!(s)
+        assert IO.iodata_to_binary(ExJSON.encode_to_iodata!(s)) == encoded
+        assert ExJSON.decode!(encoded) == s
       end
 
       bad = String.duplicate("a", pos) <> <<0xFF>> <> String.duplicate("b", 56 - pos)
-      assert ElixirJSON.encode(bad) == {:error, :invalid_utf8}
-      assert ElixirJSON.encode_to_iodata(bad) == {:error, :invalid_utf8}
+      assert ExJSON.encode(bad) == {:error, :invalid_utf8}
+      assert ExJSON.encode_to_iodata(bad) == {:error, :invalid_utf8}
     end
 
     # Escape before invalid UTF-8 inside a 28..63-byte string
     bad_mixed = String.duplicate("a", 5) <> "\"" <> String.duplicate("b", 30) <> <<0xFF>>
-    assert ElixirJSON.encode(bad_mixed) == {:error, :invalid_utf8}
-    assert ElixirJSON.encode_to_iodata(bad_mixed) == {:error, :invalid_utf8}
+    assert ExJSON.encode(bad_mixed) == {:error, :invalid_utf8}
+    assert ExJSON.encode_to_iodata(bad_mixed) == {:error, :invalid_utf8}
   end
 
   test "arrays of maps and structs encode consistently across empty and non-empty elements" do
@@ -383,10 +383,10 @@ defmodule JSONEncodeTest do
     ]
 
     for input <- cases do
-      encoded = ElixirJSON.encode!(input)
-      iodata = ElixirJSON.encode_to_iodata!(input)
+      encoded = ExJSON.encode!(input)
+      iodata = ExJSON.encode_to_iodata!(input)
       assert IO.iodata_to_binary(iodata) == encoded
-      assert {:ok, _} = ElixirJSON.decode(encoded)
+      assert {:ok, _} = ExJSON.decode(encoded)
     end
   end
 end

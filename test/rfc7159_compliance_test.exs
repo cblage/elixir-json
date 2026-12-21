@@ -3,10 +3,10 @@ Code.require_file("test_helper.exs", __DIR__)
 defmodule RFC7159ComplianceTest do
   use ExUnit.Case, async: true
 
-  alias ElixirJSON.Decoder.UnexpectedTokenError
-  alias ElixirJSON.Encoder.Error, as: EncoderError
-  alias ElixirJSON.Parser
-  alias ElixirJSON.Parser.Unicode, as: UnicodeParser
+  alias ExJSON.Decoder.UnexpectedTokenError
+  alias ExJSON.Encoder.Error, as: EncoderError
+  alias ExJSON.Parser
+  alias ExJSON.Parser.Unicode, as: UnicodeParser
 
   describe "JSONTestSuite y_* (must accept)" do
     test "accepts valid arrays, structures, and RFC 7159 whitespace" do
@@ -30,12 +30,12 @@ defmodule RFC7159ComplianceTest do
       ]
 
       for {input, expected} <- cases do
-        assert {:ok, ^expected} = ElixirJSON.decode(input), "failed on #{inspect(input)}"
-        assert ElixirJSON.decode!(input) == expected
+        assert {:ok, ^expected} = ExJSON.decode(input), "failed on #{inspect(input)}"
+        assert ExJSON.decode!(input) == expected
       end
 
       deep = String.duplicate("[", 500) <> String.duplicate("]", 500)
-      assert {:ok, nested} = ElixirJSON.decode(deep)
+      assert {:ok, nested} = ExJSON.decode(deep)
       assert is_list(nested)
     end
 
@@ -73,12 +73,12 @@ defmodule RFC7159ComplianceTest do
       ]
 
       for {raw, expected} <- exact_cases do
-        assert {:ok, ^expected} = ElixirJSON.decode(raw), "top-level failed for #{raw}"
+        assert {:ok, ^expected} = ExJSON.decode(raw), "top-level failed for #{raw}"
 
-        assert {:ok, %{"v" => ^expected}} = ElixirJSON.decode(~s({"v":#{raw}})),
+        assert {:ok, %{"v" => ^expected}} = ExJSON.decode(~s({"v":#{raw}})),
                "obj failed for #{raw}"
 
-        assert {:ok, [^expected]} = ElixirJSON.decode("[#{raw}]"), "arr failed for #{raw}"
+        assert {:ok, [^expected]} = ExJSON.decode("[#{raw}]"), "arr failed for #{raw}"
       end
 
       bit_exact_floats = [
@@ -108,9 +108,9 @@ defmodule RFC7159ComplianceTest do
       ]
 
       for {raw, expected} <- bit_exact_floats do
-        {:ok, top} = ElixirJSON.decode(raw)
-        {:ok, %{"v" => obj_v}} = ElixirJSON.decode(~s({"v":#{raw}}))
-        {:ok, [arr_v]} = ElixirJSON.decode("[#{raw}]")
+        {:ok, top} = ExJSON.decode(raw)
+        {:ok, %{"v" => obj_v}} = ExJSON.decode(~s({"v":#{raw}}))
+        {:ok, [arr_v]} = ExJSON.decode("[#{raw}]")
         assert <<top::float>> === <<expected::float>>, "top bit mismatch for #{raw}"
         assert <<obj_v::float>> === <<expected::float>>, "obj bit mismatch for #{raw}"
         assert <<arr_v::float>> === <<expected::float>>, "arr bit mismatch for #{raw}"
@@ -118,14 +118,14 @@ defmodule RFC7159ComplianceTest do
     end
 
     test "accepts valid objects including empty keys, null-byte keys, and duplicate keys" do
-      assert ElixirJSON.decode(~S({"":0})) == {:ok, %{"" => 0}}
-      assert ElixirJSON.decode(~S({"\u0000":1})) == {:ok, %{<<0>> => 1}}
-      assert ElixirJSON.decode(~S({"a":"b","a":"c"})) == {:ok, %{"a" => "c"}}
+      assert ExJSON.decode(~S({"":0})) == {:ok, %{"" => 0}}
+      assert ExJSON.decode(~S({"\u0000":1})) == {:ok, %{<<0>> => 1}}
+      assert ExJSON.decode(~S({"a":"b","a":"c"})) == {:ok, %{"a" => "c"}}
 
-      assert ElixirJSON.decode(~S({"a":1,"b":2,"c":3,"d":4,"e":5,"b":9})) ==
+      assert ExJSON.decode(~S({"a":1,"b":2,"c":3,"d":4,"e":5,"b":9})) ==
                {:ok, %{"a" => 1, "b" => 9, "c" => 3, "d" => 4, "e" => 5}}
 
-      assert ElixirJSON.decode(~S({"foo\u0000bar":42})) == {:ok, %{"foo\0bar" => 42}}
+      assert ExJSON.decode(~S({"foo\u0000bar":42})) == {:ok, %{"foo\0bar" => 42}}
     end
 
     test "accepts valid strings, escapes, surrogate pairs, noncharacters, and raw UTF-8" do
@@ -168,9 +168,9 @@ defmodule RFC7159ComplianceTest do
       ]
 
       for {raw, expected} <- cases do
-        assert {:ok, ^expected} = ElixirJSON.decode(raw), "failed on #{inspect(raw)}"
-        assert {:ok, %{"k" => ^expected}} = ElixirJSON.decode("{\"k\":#{raw}}")
-        assert {:ok, [^expected]} = ElixirJSON.decode("[#{raw}]")
+        assert {:ok, ^expected} = ExJSON.decode(raw), "failed on #{inspect(raw)}"
+        assert {:ok, %{"k" => ^expected}} = ExJSON.decode("{\"k\":#{raw}}")
+        assert {:ok, [^expected]} = ExJSON.decode("[#{raw}]")
       end
     end
   end
@@ -201,7 +201,7 @@ defmodule RFC7159ComplianceTest do
       ]
 
       for input <- invalid_arrays do
-        assert {:error, _} = ElixirJSON.decode(input), "expected error for #{inspect(input)}"
+        assert {:error, _} = ExJSON.decode(input), "expected error for #{inspect(input)}"
       end
     end
 
@@ -237,7 +237,7 @@ defmodule RFC7159ComplianceTest do
       ]
 
       for input <- invalid_literals do
-        assert {:error, _} = ElixirJSON.decode(input), "expected error for #{inspect(input)}"
+        assert {:error, _} = ExJSON.decode(input), "expected error for #{inspect(input)}"
       end
     end
 
@@ -290,10 +290,10 @@ defmodule RFC7159ComplianceTest do
       ]
 
       for raw <- invalid_numbers do
-        assert {:error, _} = ElixirJSON.decode(raw), "top-level should reject #{inspect(raw)}"
-        assert {:error, _} = ElixirJSON.decode("[#{raw}]"), "array should reject #{inspect(raw)}"
+        assert {:error, _} = ExJSON.decode(raw), "top-level should reject #{inspect(raw)}"
+        assert {:error, _} = ExJSON.decode("[#{raw}]"), "array should reject #{inspect(raw)}"
 
-        assert {:error, _} = ElixirJSON.decode(~s({"a":#{raw}})),
+        assert {:error, _} = ExJSON.decode(~s({"a":#{raw}})),
                "obj should reject #{inspect(raw)}"
       end
     end
@@ -328,18 +328,18 @@ defmodule RFC7159ComplianceTest do
       ]
 
       for input <- invalid_objects do
-        assert {:error, _} = ElixirJSON.decode(input), "expected error for #{inspect(input)}"
+        assert {:error, _} = ExJSON.decode(input), "expected error for #{inspect(input)}"
       end
     end
 
     test "rejects unescaped control chars, invalid escapes, and invalid surrogate pairs" do
       for byte <- 0x00..0x1F do
         raw = <<?", ?a, byte, ?b, ?">>
-        assert {:error, _} = ElixirJSON.decode(raw), "top-level should reject control #{byte}"
-        assert {:error, _} = ElixirJSON.decode("[#{raw}]"), "array should reject control #{byte}"
-        assert {:error, _} = ElixirJSON.decode("{#{raw}:1}"), "key should reject control #{byte}"
+        assert {:error, _} = ExJSON.decode(raw), "top-level should reject control #{byte}"
+        assert {:error, _} = ExJSON.decode("[#{raw}]"), "array should reject control #{byte}"
+        assert {:error, _} = ExJSON.decode("{#{raw}:1}"), "key should reject control #{byte}"
 
-        assert {:error, _} = ElixirJSON.decode("{\"k\":#{raw}}"),
+        assert {:error, _} = ExJSON.decode("{\"k\":#{raw}}"),
                "val should reject control #{byte}"
       end
 
@@ -393,10 +393,10 @@ defmodule RFC7159ComplianceTest do
       ]
 
       for raw <- invalid_strings do
-        assert {:error, _} = ElixirJSON.decode(raw), "top-level should reject #{inspect(raw)}"
-        assert {:error, _} = ElixirJSON.decode("[#{raw}]"), "array should reject #{inspect(raw)}"
+        assert {:error, _} = ExJSON.decode(raw), "top-level should reject #{inspect(raw)}"
+        assert {:error, _} = ExJSON.decode("[#{raw}]"), "array should reject #{inspect(raw)}"
 
-        assert {:error, _} = ElixirJSON.decode("{\"k\":#{raw}}"),
+        assert {:error, _} = ExJSON.decode("{\"k\":#{raw}}"),
                "obj should reject #{inspect(raw)}"
       end
     end
@@ -441,13 +441,13 @@ defmodule RFC7159ComplianceTest do
       ]
 
       for input <- invalid_inputs do
-        assert {:error, _} = ElixirJSON.decode(input), "expected error for #{inspect(input)}"
+        assert {:error, _} = ExJSON.decode(input), "expected error for #{inspect(input)}"
       end
 
-      assert ElixirJSON.decode(String.duplicate("[", 5_000)) ==
+      assert ExJSON.decode(String.duplicate("[", 5_000)) ==
                {:error, :unexpected_end_of_buffer}
 
-      assert ElixirJSON.decode(String.duplicate("{\"a\":", 2_000)) ==
+      assert ExJSON.decode(String.duplicate("{\"a\":", 2_000)) ==
                {:error, :unexpected_end_of_buffer}
     end
   end
@@ -457,27 +457,27 @@ defmodule RFC7159ComplianceTest do
       nines_5k = String.duplicate("9", 5_000)
       expected_big = String.to_integer(nines_5k)
 
-      assert ElixirJSON.decode(nines_5k) == {:ok, expected_big}
-      assert ElixirJSON.decode("-" <> nines_5k) == {:ok, -expected_big}
-      assert ElixirJSON.decode(~s({"n":#{nines_5k}})) == {:ok, %{"n" => expected_big}}
-      assert ElixirJSON.decode(~s({"n":-#{nines_5k}})) == {:ok, %{"n" => -expected_big}}
+      assert ExJSON.decode(nines_5k) == {:ok, expected_big}
+      assert ExJSON.decode("-" <> nines_5k) == {:ok, -expected_big}
+      assert ExJSON.decode(~s({"n":#{nines_5k}})) == {:ok, %{"n" => expected_big}}
+      assert ExJSON.decode(~s({"n":-#{nines_5k}})) == {:ok, %{"n" => -expected_big}}
 
-      assert ElixirJSON.decode("[#{nines_5k},-#{nines_5k}]") ==
+      assert ExJSON.decode("[#{nines_5k},-#{nines_5k}]") ==
                {:ok, [expected_big, -expected_big]}
 
       frac_nines = "0." <> nines_5k
-      assert ElixirJSON.decode(frac_nines) == {:ok, 1.0}
-      assert ElixirJSON.decode(~s({"f":#{frac_nines}})) == {:ok, %{"f" => 1.0}}
-      assert ElixirJSON.decode("[#{frac_nines}]") == {:ok, [1.0]}
+      assert ExJSON.decode(frac_nines) == {:ok, 1.0}
+      assert ExJSON.decode(~s({"f":#{frac_nines}})) == {:ok, %{"f" => 1.0}}
+      assert ExJSON.decode("[#{frac_nines}]") == {:ok, [1.0]}
 
-      assert {:error, {:unexpected_token, _}} = ElixirJSON.decode(~s({"f":#{nines_5k}.5}))
-      assert {:error, {:unexpected_token, _}} = ElixirJSON.decode("[#{nines_5k}.5]")
-      assert {:error, {:unexpected_token, _}} = ElixirJSON.decode(nines_5k <> "e1")
+      assert {:error, {:unexpected_token, _}} = ExJSON.decode(~s({"f":#{nines_5k}.5}))
+      assert {:error, {:unexpected_token, _}} = ExJSON.decode("[#{nines_5k}.5]")
+      assert {:error, {:unexpected_token, _}} = ExJSON.decode(nines_5k <> "e1")
 
       zeros_5k = String.duplicate("0", 5_000)
-      assert ElixirJSON.decode("0." <> zeros_5k <> "1") == {:ok, 0.0}
-      assert ElixirJSON.decode("1.0e+" <> zeros_5k <> "1") == {:ok, 10.0}
-      assert ElixirJSON.decode("0." <> zeros_5k <> "e99999") == {:ok, 0.0}
+      assert ExJSON.decode("0." <> zeros_5k <> "1") == {:ok, 0.0}
+      assert ExJSON.decode("1.0e+" <> zeros_5k <> "1") == {:ok, 10.0}
+      assert ExJSON.decode("0." <> zeros_5k <> "e99999") == {:ok, 0.0}
     end
 
     test "returns error tuples and safe exception messages for malformed charlists and bitstrings" do
@@ -490,11 +490,11 @@ defmodule RFC7159ComplianceTest do
       ]
 
       for bad <- malformed_charlists do
-        assert ElixirJSON.decode(bad) == {:error, {:unexpected_token, bad}}
+        assert ExJSON.decode(bad) == {:error, {:unexpected_token, bad}}
 
         err =
           assert_raise UnexpectedTokenError, fn ->
-            ElixirJSON.decode!(bad)
+            ExJSON.decode!(bad)
           end
 
         msg = Exception.message(err)
@@ -505,7 +505,7 @@ defmodule RFC7159ComplianceTest do
       for bad_bin <- [<<1::1>>, <<0xFF>>, <<?", 0xFF, ?">>] do
         err =
           assert_raise UnexpectedTokenError, fn ->
-            ElixirJSON.decode!(bad_bin)
+            ExJSON.decode!(bad_bin)
           end
 
         msg = Exception.message(err)
@@ -581,16 +581,16 @@ defmodule RFC7159ComplianceTest do
       ]
 
       for doc <- docs do
-        expected = ElixirJSON.decode!(doc)
+        expected = ExJSON.decode!(doc)
         assert Parser.parse(doc <> <<0xFF>>) == {:ok, expected, <<0xFF>>}
       end
 
-      assert {:error, {:unexpected_token, _}} = ElixirJSON.decode(~s({"a": nullx}))
-      assert {:error, {:unexpected_token, _}} = ElixirJSON.decode(~s({"a":1x}))
-      assert {:error, {:unexpected_token, "g\""}} = ElixirJSON.decode(~S("p\u0041\u0042\u004g"))
+      assert {:error, {:unexpected_token, _}} = ExJSON.decode(~s({"a": nullx}))
+      assert {:error, {:unexpected_token, _}} = ExJSON.decode(~s({"a":1x}))
+      assert {:error, {:unexpected_token, "g\""}} = ExJSON.decode(~S("p\u0041\u0042\u004g"))
 
       assert {:error, {:unexpected_token, "g\""}} =
-               ElixirJSON.decode(~S("\u0041\u0042\u0043\u0044\u0045\u0046\u0047\u004g"))
+               ExJSON.decode(~S("\u0041\u0042\u0043\u0044\u0045\u0046\u0047\u004g"))
 
       assert Parser.parse("\"πΩ🚀\"" <> <<0xFF>>) == {:ok, "πΩ🚀", <<0xFF>>}
 
@@ -605,7 +605,7 @@ defmodule RFC7159ComplianceTest do
             ~S({"u":"http:\/\/a\/b\/c\/d\/e\/f"}),
             ~S({"a":"x\/y\/z" , "b":"p\/\/q" })
           ] do
-        expected = ElixirJSON.decode!(doc)
+        expected = ExJSON.decode!(doc)
         assert Parser.parse(doc <> <<0xFF>>) == {:ok, expected, <<0xFF>>}
       end
     end
@@ -629,8 +629,8 @@ defmodule RFC7159ComplianceTest do
       ]
 
       for {json, expected} <- cases do
-        assert ElixirJSON.decode!(json) == expected
-        assert {:ok, ^expected} = ElixirJSON.decode(json)
+        assert ExJSON.decode!(json) == expected
+        assert {:ok, ^expected} = ExJSON.decode(json)
       end
 
       # Hit first \, second \, closing ", UTF-8, and control bytes at every 7-byte SWAR offset 0..6.
@@ -640,18 +640,18 @@ defmodule RFC7159ComplianceTest do
         s3 = String.duplicate("c", p3)
 
         obj_json = ~s({"k":"#{s1}\\/#{s2}\\/#{s3}","z":1})
-        assert ElixirJSON.decode!(obj_json) == %{"k" => "#{s1}/#{s2}/#{s3}", "z" => 1}
+        assert ExJSON.decode!(obj_json) == %{"k" => "#{s1}/#{s2}/#{s3}", "z" => 1}
 
         obj_end = ~s({"k":"#{s1}\\/#{s2}\\/#{s3}"})
-        assert ElixirJSON.decode!(obj_end) == %{"k" => "#{s1}/#{s2}/#{s3}"}
+        assert ExJSON.decode!(obj_end) == %{"k" => "#{s1}/#{s2}/#{s3}"}
 
         # Trigger Parser.String scan_esc_ascii and post-ramp scan_esc_ascii7 exact SWAR jumps.
         ramp = String.duplicate("r", 28)
         top_json = ~s("#{s1}\\n#{s2}\\n#{ramp}#{s3}\\n#{s2}")
-        assert ElixirJSON.decode!(top_json) == "#{s1}\n#{s2}\n#{ramp}#{s3}\n#{s2}"
+        assert ExJSON.decode!(top_json) == "#{s1}\n#{s2}\n#{ramp}#{s3}\n#{s2}"
 
         arr_json = ~s(["#{s1}\\/#{s2}\\/#{s3}"])
-        assert ElixirJSON.decode!(arr_json) == ["#{s1}/#{s2}/#{s3}"]
+        assert ExJSON.decode!(arr_json) == ["#{s1}/#{s2}/#{s3}"]
       end
 
       # Handoff from 1..4 simple escapes to valid UTF-8, invalid UTF-8, \u, bad escape, control byte.
@@ -659,34 +659,34 @@ defmodule RFC7159ComplianceTest do
         prefix = String.duplicate("ab\\/", seg_count)
         expected_prefix = String.duplicate("ab/", seg_count)
 
-        assert ElixirJSON.decode!(~s({"k":"#{prefix}éx"})) == %{"k" => expected_prefix <> "éx"}
+        assert ExJSON.decode!(~s({"k":"#{prefix}éx"})) == %{"k" => expected_prefix <> "éx"}
 
-        assert ElixirJSON.decode!(~s({"k":"#{prefix}\\u272d"})) ==
+        assert ExJSON.decode!(~s({"k":"#{prefix}\\u272d"})) ==
                  %{"k" => expected_prefix <> "✭"}
 
         assert {:error, {:unexpected_token, _}} =
-                 ElixirJSON.decode(<<"{\"k\":\"", prefix::binary, 0xFF, "\"}">>)
+                 ExJSON.decode(<<"{\"k\":\"", prefix::binary, 0xFF, "\"}">>)
 
         assert {:error, {:unexpected_token, _}} =
-                 ElixirJSON.decode(~s({"k":"#{prefix}\\q"}))
+                 ExJSON.decode(~s({"k":"#{prefix}\\q"}))
 
         assert {:error, :unexpected_end_of_buffer} =
-                 ElixirJSON.decode(~s({"k":"#{prefix}\\))
+                 ExJSON.decode(~s({"k":"#{prefix}\\))
 
         for pos <- 0..6 do
           pad = String.duplicate("x", pos)
 
           assert {:error, {:unexpected_token, _}} =
-                   ElixirJSON.decode(<<"{\"k\":\"", prefix::binary, pad::binary, 0x01, "y\"}">>)
+                   ExJSON.decode(<<"{\"k\":\"", prefix::binary, pad::binary, 0x01, "y\"}">>)
 
           assert {:error, {:unexpected_token, _}} =
-                   ElixirJSON.decode(<<"{\"k\":\"", pad::binary, 0x01, "\\/y\"}">>)
+                   ExJSON.decode(<<"{\"k\":\"", pad::binary, 0x01, "\\/y\"}">>)
 
           assert {:error, {:unexpected_token, _}} =
-                   ElixirJSON.decode(<<"{\"k\":\"", pad::binary, "\\/", 0x01, "y\"}">>)
+                   ExJSON.decode(<<"{\"k\":\"", pad::binary, "\\/", 0x01, "y\"}">>)
 
           assert {:error, {:unexpected_token, _}} =
-                   ElixirJSON.decode(<<"\"\\n", pad::binary, 0x01, "zzzzzzz\"">>)
+                   ExJSON.decode(<<"\"\\n", pad::binary, 0x01, "zzzzzzz\"">>)
         end
       end
     end
@@ -708,9 +708,9 @@ defmodule RFC7159ComplianceTest do
     test "Encoder round-trips all 32 control characters and IEEE 754 boundary floats" do
       for byte <- 0x00..0x1F do
         s = "x" <> <<byte>> <> "y"
-        encoded = ElixirJSON.encode!(s)
+        encoded = ExJSON.encode!(s)
         refute String.contains?(encoded, <<byte>>)
-        assert ElixirJSON.decode!(encoded) == s
+        assert ExJSON.decode!(encoded) == s
       end
 
       for f <- [
@@ -721,7 +721,7 @@ defmodule RFC7159ComplianceTest do
             1.7_976_931_348_623_157e308,
             -1.7_976_931_348_623_157e308
           ] do
-        decoded = ElixirJSON.decode!(ElixirJSON.encode!(f))
+        decoded = ExJSON.decode!(ExJSON.encode!(f))
         assert <<decoded::float>> === <<f::float>>
       end
     end
