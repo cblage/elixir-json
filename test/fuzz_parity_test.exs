@@ -1,0 +1,289 @@
+defmodule ExJSON.FuzzParityTest do
+  use ExUnit.Case, async: true
+
+  @seed {42, 1337, 9001}
+
+  @string_alphabet [
+    "a",
+    "b",
+    "Z",
+    "0",
+    " ",
+    "\"",
+    "\\",
+    "/",
+    "\n",
+    "\n\n",
+    "\r",
+    "\t",
+    "\b",
+    "\f",
+    <<0x00>>,
+    <<0x01>>,
+    <<0x1F>>,
+    "é",
+    "ß",
+    "€",
+    "中",
+    "😀",
+    "👨‍👩‍👧‍👦"
+  ]
+
+  @boundary_floats [
+    0.0,
+    -0.0,
+    1.5,
+    -1.5,
+    900_719_925_474_099.2,
+    900_719_925_474_099.5,
+    1.0e-300,
+    -1.0e300,
+    5.0e-324
+  ]
+
+  @boundary_ints [
+    0,
+    1,
+    -1,
+    42,
+    255,
+    256,
+    -256,
+    999_999_999_999_999_999,
+    1_000_000_000_000_000_000,
+    -1_000_000_000_000_000_000,
+    12_345_678_901_234_567_890_123_456_789,
+    -12_345_678_901_234_567_890_123_456_789
+  ]
+
+  @rich_documents [
+    ~S({"a":1,"b":[true,false,null,-0.5,900719925474099.5,1.5e-2]}),
+    ~S({"esc":"line1\nline2\t\"quoted\"\\slash\/end","uni":"\u0041\u00df\uD83D\uDE0D"}),
+    ~S({"utf8":"héllo 世界 🌍","nested":{"arr":[{"k":"v"},[],{}]}}),
+    ~S([0,-0,12345678901234567890,-12345678901234567890,0.000001,1e20]),
+    "{\n    \"pretty\": [\n        \"alpha\",\n        \"beta\\n\\tgamma\",\n        42\n    ]\n}",
+    ~S({"long":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"})
+  ]
+
+  describe "deterministic randomized encode/decode parity with stdlib JSON" do
+    test "round-trips 200 generated nested terms across binary, iodata, charlist, and pretty whitespace" do
+      seed0 = :rand.seed_s(:exsss, @seed)
+
+      {terms, _seed_end} =
+        Enum.map_reduce(1..200, seed0, fn _i, rng ->
+          gen_term(rng, 4)
+        end)
+
+      for {term, idx} <- Enum.with_index(terms) do
+        encoded = ExJSON.encode!(term)
+        assert {:ok, ^encoded} = ExJSON.encode(term)
+        assert IO.iodata_to_binary(ExJSON.encode_to_iodata!(term)) == encoded
+        assert {:ok, iodata} = ExJSON.encode_to_iodata(term)
+        assert IO.iodata_to_binary(iodata) == encoded
+
+        decoded = ExJSON.decode!(encoded)
+        std_decoded = JSON.decode!(encoded)
+        assert decoded == term
+        assert decoded == std_decoded
+        assert ExJSON.decode!(String.to_charlist(encoded)) == term
+
+        if rem(idx, 5) == 0 do
+          pretty = "\r\n  " <> encoded <> "\t\n"
+          assert ExJSON.decode!(pretty) == term
+        end
+      end
+    end
+  end
+
+  describe "exhaustive prefix truncation parity" do
+    test "never crashes and matches stdlib JSON accept/reject at every prefix byte" do
+      for doc <- @rich_documents, len <- 0..(byte_size(doc) - 1) do
+        prefix = binary_part(doc, 0, len)
+        assert_decode_parity(prefix)
+      end
+    end
+  end
+
+  describe "deterministic single-byte mutation fuzzing" do
+    test "matches stdlib JSON across 300 single-byte mutations including invalid UTF-8 and control bytes" do
+      seed0 = :rand.seed_s(:exsss, {99, 2026, 777})
+      doc_count = length(@rich_documents)
+
+      Enum.reduce(1..300, seed0, fn _i, rng ->
+        {doc_idx, rng} = :rand.uniform_s(doc_count, rng)
+        doc = Enum.at(@rich_documents, doc_idx - 1)
+        {pos, rng} = :rand.uniform_s(byte_size(doc), rng)
+        {byte, rng} = :rand.uniform_s(256, rng)
+
+        idx = pos - 1
+        head = binary_part(doc, 0, idx)
+        tail = binary_part(doc, idx + 1, byte_size(doc) - idx - 1)
+        mutated = <<head::binary, byte - 1, tail::binary>>
+
+        assert_decode_parity(mutated)
+        rng
+      end)
+    end
+  end
+
+  describe "concurrent encode and decode execution" do
+    test "maintains exact parity across 32 concurrent workers" do
+      seed0 = :rand.seed_s(:exsss, {7, 11, 13})
+      {terms, _} = Enum.map_reduce(1..40, seed0, fn _i, rng -> gen_term(rng, 3) end)
+
+      results =
+        1..32
+        |> Task.async_stream(
+          fn worker_id ->
+            for term <- terms do
+              encoded = ExJSON.encode!(term)
+              assert IO.iodata_to_binary(ExJSON.encode_to_iodata!(term)) == encoded
+              assert ExJSON.decode!(encoded) == term
+            end
+
+            for doc <- @rich_documents do
+              assert ExJSON.decode!(doc) == JSON.decode!(doc)
+            end
+
+            assert {:error, _} = ExJSON.decode(<<"{\"w\":", 0xFF, "}">>)
+            worker_id
+          end,
+          max_concurrency: 32,
+          ordered: false
+        )
+        |> Enum.map(fn {:ok, id} -> id end)
+        |> Enum.sort()
+
+      assert results == Enum.to_list(1..32)
+    end
+  end
+
+  defp assert_decode_parity(input) do
+    case {ExJSON.decode(input), JSON.decode(input)} do
+      {{:ok, val}, {:ok, std_val}} ->
+        assert val == std_val
+
+      {{:error, _}, {:error, _}} ->
+        assert_raise_decoder_error(input)
+
+      {ex_res, std_res} ->
+        flunk(
+          "parity mismatch for #{inspect(input)}: ExJSON=#{inspect(ex_res)}, JSON=#{inspect(std_res)}"
+        )
+    end
+  end
+
+  defp assert_raise_decoder_error(input) do
+    ExJSON.decode!(input)
+    flunk("expected ExJSON.decode!/1 to raise for #{inspect(input)}")
+  rescue
+    ExJSON.Decoder.UnexpectedEndOfBufferError -> :ok
+    ExJSON.Decoder.UnexpectedTokenError -> :ok
+  end
+
+  defp gen_term(rng, 0), do: gen_scalar(rng)
+
+  defp gen_term(rng, depth) do
+    {kind, rng} = :rand.uniform_s(6, rng)
+
+    case kind do
+      1 -> gen_object(rng, depth - 1)
+      2 -> gen_array(rng, depth - 1)
+      _ -> gen_scalar(rng)
+    end
+  end
+
+  defp gen_object(rng, depth) do
+    {count, rng} = :rand.uniform_s(6, rng)
+
+    {pairs, rng} =
+      Enum.map_reduce(1..(count - 1)//1, rng, fn _i, r ->
+        {key, r} = gen_string(r, 12)
+        {val, r} = gen_term(r, depth)
+        {{key, val}, r}
+      end)
+
+    {Map.new(pairs), rng}
+  end
+
+  defp gen_array(rng, depth) do
+    {count, rng} = :rand.uniform_s(7, rng)
+
+    Enum.map_reduce(1..(count - 1)//1, rng, fn _i, r ->
+      gen_term(r, depth)
+    end)
+  end
+
+  defp gen_scalar(rng) do
+    {kind, rng} = :rand.uniform_s(6, rng)
+
+    case kind do
+      1 -> gen_int(rng)
+      2 -> gen_float(rng)
+      3 -> gen_string(rng, 30)
+      4 -> {true, rng}
+      5 -> {false, rng}
+      6 -> {nil, rng}
+    end
+  end
+
+  defp gen_int(rng) do
+    {mode, rng} = :rand.uniform_s(3, rng)
+
+    case mode do
+      1 ->
+        pick(@boundary_ints, rng)
+
+      2 ->
+        {n, rng} = :rand.uniform_s(512, rng)
+        {n - 256, rng}
+
+      3 ->
+        {n, rng} = :rand.uniform_s(1_000_000_000_000, rng)
+        {n - 500_000_000_000, rng}
+    end
+  end
+
+  defp gen_float(rng) do
+    {mode, rng} = :rand.uniform_s(2, rng)
+
+    case mode do
+      1 ->
+        pick(@boundary_floats, rng)
+
+      2 ->
+        {f, rng} = :rand.uniform_s(rng)
+        {sign, rng} = :rand.uniform_s(2, rng)
+        val = (f - 0.5) * 1.0e6
+        {if(sign == 1, do: val, else: -val), rng}
+    end
+  end
+
+  defp gen_string(rng, max_parts) do
+    {mode, rng} = :rand.uniform_s(4, rng)
+
+    case mode do
+      1 ->
+        {"", rng}
+
+      2 ->
+        {len, rng} = :rand.uniform_s(max_parts, rng)
+        {String.duplicate("a", len * 3), rng}
+
+      _ ->
+        {len, rng} = :rand.uniform_s(max_parts, rng)
+
+        {parts, rng} =
+          Enum.map_reduce(1..len, rng, fn _i, r ->
+            pick(@string_alphabet, r)
+          end)
+
+        {IO.iodata_to_binary(parts), rng}
+    end
+  end
+
+  defp pick(list, rng) do
+    {idx, rng} = :rand.uniform_s(length(list), rng)
+    {Enum.at(list, idx - 1), rng}
+  end
+end

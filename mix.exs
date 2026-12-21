@@ -9,6 +9,7 @@ defmodule ExJSON.MixProject do
       app: :json,
       version: @version,
       elixir: "~> 1.15",
+      elixirc_paths: elixirc_paths(Mix.env()),
       deps: deps(),
       description: "The First Native Elixir library for JSON encoding and decoding",
       package: package(),
@@ -21,6 +22,9 @@ defmodule ExJSON.MixProject do
       ]
     ]
   end
+
+  defp elixirc_paths(:test), do: ["lib", "test/support"]
+  defp elixirc_paths(_), do: ["lib"]
 
   def cli do
     [
