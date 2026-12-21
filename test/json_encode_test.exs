@@ -140,8 +140,48 @@ defmodule JSONEncodeTest do
   end
 
   test "direct ElixirJSON.Encoder.encode/1 matches ElixirJSON.encode/1 for built-in types" do
-    for term <- [nil, true, false, :atom, 42, 3.14, "hello\n", [1, 2], {1, 2}, [a: 1], %{a: 1}] do
+    for term <- [
+          nil,
+          true,
+          false,
+          :atom,
+          42,
+          3.14,
+          "",
+          "hello\n",
+          [1, 2],
+          {1, 2},
+          [a: 1],
+          %{a: 1}
+        ] do
       assert ElixirJSON.Encoder.encode(term) == ElixirJSON.encode(term)
+    end
+  end
+
+  test "handles escape boundaries, escaped keys, and mixed lists starting with keyword pairs" do
+    for str <- ["", "\"start", "end\"", "\"\"\\\\\n\t", "Rafaëlla\n\"🇺🇸\"\t✭"] do
+      encoded = ElixirJSON.encode!(str)
+      assert ElixirJSON.decode!(encoded) == str
+    end
+
+    assert ElixirJSON.encode(%{"a\"b\nc" => 1}) == {:ok, "{\"a\\\"b\\nc\":1}"}
+    assert ElixirJSON.encode(%{:"a\"b" => 1}) == {:ok, "{\"a\\\"b\":1}"}
+    assert ElixirJSON.encode(%{nil => 1}) == {:ok, "{null:1}"}
+    assert ElixirJSON.encode([{:a, 1}, 2]) == {:ok, "[[\"a\",1],2]"}
+  end
+
+  test "rejects malformed UTF-8 sequences across values, keys, and adjacent elements" do
+    invalid_inputs = [
+      <<0xC3>>,
+      <<0x80>>,
+      <<0xC0, 0xAF>>,
+      [<<0xC3>>, <<0x80>>],
+      %{<<0xFF>> => 1},
+      <<"a\n", 0xFF, "\"b">>
+    ]
+
+    for input <- invalid_inputs do
+      assert ElixirJSON.encode(input) == {:error, :invalid_utf8}
     end
   end
 end
