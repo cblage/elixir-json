@@ -1,7 +1,7 @@
 defmodule ExJSON.MixProject do
   use Mix.Project
 
-  @version "1.4.1"
+  @version "2.0.0"
   @source_url "https://github.com/cblage/elixir-json"
 
   def project do
@@ -11,14 +11,16 @@ defmodule ExJSON.MixProject do
       elixir: "~> 1.15",
       elixirc_paths: elixirc_paths(Mix.env()),
       deps: deps(),
-      description: "The First Native Elixir library for JSON encoding and decoding",
+      description:
+        "Fast, RFC 7159 and ECMA-404 compliant JSON encoder and decoder in pure Elixir",
       package: package(),
       source_url: @source_url,
       homepage_url: "https://hex.pm/packages/json",
       test_coverage: [tool: ExCoveralls],
       docs: docs(),
       dialyzer: [
-        ignore_warnings: "dialyzer.ignore"
+        ignore_warnings: "dialyzer.ignore",
+        plt_add_apps: [:decimal]
       ]
     ]
   end
@@ -64,13 +66,16 @@ defmodule ExJSON.MixProject do
       canonical: "https://hexdocs.pm/json",
       source_url: @source_url,
       extras: [
-        "README.md"
+        "README.md",
+        "CHANGELOG.md",
+        "LICENSE"
       ]
     ]
   end
 
   defp package do
     [
+      files: ~w(lib mix.exs README.md CHANGELOG.md LICENSE),
       maintainers: ["cblage"],
       licenses: ["BSD-3-Clause"],
       links: %{"GitHub" => @source_url}

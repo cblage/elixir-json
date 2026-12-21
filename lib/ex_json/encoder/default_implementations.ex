@@ -10,18 +10,6 @@ defimpl ExJSON.Encoder, for: Tuple do
   def typeof(_), do: :array
 end
 
-defimpl ExJSON.Encoder, for: HashDict do
-  @doc """
-  Encodes an Elixir HashDict into a JSON object
-  """
-  def encode(dict), do: ExJSON.Encoder.Helpers.dict_encode(dict)
-
-  @doc """
-  Returns :object
-  """
-  def typeof(_), do: :object
-end
-
 defimpl ExJSON.Encoder, for: List do
   @doc """
   Encodes an Elixir List into a JSON array
@@ -106,18 +94,6 @@ defimpl ExJSON.Encoder, for: BitString do
   Returns an atom that represents the JSON type for the term
   """
   def typeof(_), do: :string
-end
-
-defimpl ExJSON.Encoder, for: Record do
-  @doc """
-  Encodes elixir records into json objects
-  """
-  def encode(record), do: record.to_keywords |> ExJSON.Encoder.Helpers.dict_encode()
-
-  @doc """
-  Encodes a record into a JSON object
-  """
-  def typeof(_), do: :object
 end
 
 defimpl ExJSON.Encoder, for: Map do

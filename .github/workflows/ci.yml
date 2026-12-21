@@ -116,7 +116,12 @@ jobs:
           MIX_ENV: test
         run: mix credo --strict
 
+      - name: Run Dialyzer
+        env:
+          MIX_ENV: dev
+        run: mix dialyzer
+
       - name: Build docs
         env:
           MIX_ENV: dev
-        run: mix docs
+        run: mix docs --warnings-as-errors

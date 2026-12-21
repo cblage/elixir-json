@@ -3,6 +3,8 @@ defmodule ExJSON.Encoder.Helpers do
   Helper functions for ExJSON.Encoder
   """
 
+  @dialyzer :no_improper_lists
+
   import Bitwise
 
   alias ExJSON.Encoder.Iodata

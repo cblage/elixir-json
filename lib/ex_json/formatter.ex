@@ -3,6 +3,8 @@ defmodule ExJSON.Formatter do
   Pretty-printing and minimizing functions for JSON-encoded binaries and iodata.
   """
 
+  @dialyzer :no_improper_lists
+
   import Record
 
   @type opts :: [

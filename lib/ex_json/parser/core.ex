@@ -1,5 +1,6 @@
 defmodule ExJSON.Parser.Core do
   @moduledoc false
+  @dialyzer :no_improper_lists
 
   import Bitwise
   import ExJSON.Parser.SWAR

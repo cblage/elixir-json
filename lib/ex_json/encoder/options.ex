@@ -1,5 +1,6 @@
 defmodule ExJSON.Encoder.Options do
   @moduledoc false
+  @dialyzer :no_improper_lists
 
   import Bitwise
 
