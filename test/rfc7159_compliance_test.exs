@@ -555,6 +555,12 @@ defmodule RFC7159ComplianceTest do
         ~S("\u0041\u0042\u0043"),
         ~S("\u0041\u0042\u0043\u0044"),
         ~S("\u0041\u0042\u0043\u0044\u0045"),
+        ~S("\u0041\u0042\u0043\u0044\u0045\u0046\u0047\u0048"),
+        ~S("\u0041\u0042\u0043\u0044\u0045\u0046\u0047\u0048\u0049"),
+        ~S("p\u0041\u0042\u0043"),
+        ~S("p\u0041\u0042\uD83D\uDE0D"),
+        ~S("\u0041\u0042\u0043\u0044\u0045\u0046\uD83D\uDE0D"),
+        ~S("\u0041\u0042\uD83D\uDE0D\u0043\u0044\u0045\u0046"),
         "\"\\n" <> String.duplicate("x", 35) <> "\"",
         "\"\\n\\n" <>
           String.duplicate("a", 7) <>
@@ -581,6 +587,10 @@ defmodule RFC7159ComplianceTest do
 
       assert {:error, {:unexpected_token, _}} = ElixirJSON.decode(~s({"a": nullx}))
       assert {:error, {:unexpected_token, _}} = ElixirJSON.decode(~s({"a":1x}))
+      assert {:error, {:unexpected_token, "g\""}} = ElixirJSON.decode(~S("p\u0041\u0042\u004g"))
+
+      assert {:error, {:unexpected_token, "g\""}} =
+               ElixirJSON.decode(~S("\u0041\u0042\u0043\u0044\u0045\u0046\u0047\u004g"))
 
       assert Parser.parse("\"πΩ🚀\"" <> <<0xFF>>) == {:ok, "πΩ🚀", <<0xFF>>}
 

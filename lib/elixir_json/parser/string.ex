@@ -327,10 +327,10 @@ defmodule ElixirJSON.Parser.String do
        ) do
     c1 = pair >>> 16
     c2 = pair &&& 0xFFFF
-    v3 = decode_hex4(a3, b3, c3, d3)
-    v4 = decode_hex4(a4, b4, c4, d4)
+    v3 = bmp_hex4(a3, b3, c3, d3)
+    v4 = bmp_hex4(a4, b4, c4, d4)
 
-    if v3 >= 0 and v4 >= 0 and (v3 &&& 0xF800) != 0xD800 and (v4 &&& 0xF800) != 0xD800 do
+    if (v3 ||| v4) >= 0 do
       scan_esc_scan(
         rest4,
         orig,
@@ -338,6 +338,40 @@ defmodule ElixirJSON.Parser.String do
         0,
         <<acc::binary, binary_part(orig, start, len)::binary, c1::utf8, c2::utf8, v3::utf8,
           v4::utf8>>,
+        utf8?
+      )
+    else
+      scan_esc_scan(
+        r2,
+        orig,
+        start + len + 12,
+        0,
+        <<acc::binary, binary_part(orig, start, len)::binary, c1::utf8, c2::utf8>>,
+        utf8?
+      )
+    end
+  end
+
+  defp scan_u_prefix_tail(
+         <<?\\, ?u, a3, b3, c3, d3, rest3::binary>> = r2,
+         orig,
+         start,
+         len,
+         acc,
+         pair,
+         utf8?
+       ) do
+    c1 = pair >>> 16
+    c2 = pair &&& 0xFFFF
+    v3 = bmp_hex4(a3, b3, c3, d3)
+
+    if v3 >= 0 do
+      scan_esc_scan(
+        rest3,
+        orig,
+        start + len + 18,
+        0,
+        <<acc::binary, binary_part(orig, start, len)::binary, c1::utf8, c2::utf8, v3::utf8>>,
         utf8?
       )
     else
@@ -461,6 +495,41 @@ defmodule ElixirJSON.Parser.String do
     do: scan_esc_scan(rest, orig, pos, 0, <<acc::binary, c1::utf8>>, utf8?)
 
   defp scan_u_tail(
+         <<?\\, ?u, a3, b3, c3, d3, ?\\, ?u, a4, b4, c4, d4, ?\\, ?u, a5, b5, c5, d5, ?\\, ?u, a6,
+           b6, c6, d6, ?\\, ?u, a7, b7, c7, d7, ?\\, ?u, a8, b8, c8, d8, rest8::binary>> = r2,
+         orig,
+         pos,
+         acc,
+         c1,
+         c2,
+         utf8?
+       ) do
+    v3 = bmp_hex4(a3, b3, c3, d3)
+    v4 = bmp_hex4(a4, b4, c4, d4)
+    v5 = bmp_hex4(a5, b5, c5, d5)
+    v6 = bmp_hex4(a6, b6, c6, d6)
+    v7 = bmp_hex4(a7, b7, c7, d7)
+    v8 = bmp_hex4(a8, b8, c8, d8)
+
+    if (v3 ||| v4 ||| v5 ||| v6 ||| v7 ||| v8) >= 0 do
+      scan_esc_scan(
+        rest8,
+        orig,
+        pos + 36,
+        0,
+        <<acc::binary, c1::utf8, c2::utf8, v3::utf8, v4::utf8, v5::utf8, v6::utf8, v7::utf8,
+          v8::utf8>>,
+        utf8?
+      )
+    else
+      scan_u_tail4(r2, orig, pos, acc, c1, c2, utf8?)
+    end
+  end
+
+  defp scan_u_tail(bin, orig, pos, acc, c1, c2, utf8?),
+    do: scan_u_tail4(bin, orig, pos, acc, c1, c2, utf8?)
+
+  defp scan_u_tail4(
          <<?\\, ?u, a3, b3, c3, d3, ?\\, ?u, a4, b4, c4, d4, rest4::binary>> = r2,
          orig,
          pos,
@@ -469,10 +538,10 @@ defmodule ElixirJSON.Parser.String do
          c2,
          utf8?
        ) do
-    v3 = decode_hex4(a3, b3, c3, d3)
-    v4 = decode_hex4(a4, b4, c4, d4)
+    v3 = bmp_hex4(a3, b3, c3, d3)
+    v4 = bmp_hex4(a4, b4, c4, d4)
 
-    if v3 >= 0 and v4 >= 0 and (v3 &&& 0xF800) != 0xD800 and (v4 &&& 0xF800) != 0xD800 do
+    if (v3 ||| v4) >= 0 do
       scan_esc_scan(
         rest4,
         orig,
@@ -486,7 +555,7 @@ defmodule ElixirJSON.Parser.String do
     end
   end
 
-  defp scan_u_tail(
+  defp scan_u_tail4(
          <<?\\, ?u, a3, b3, c3, d3, rest3::binary>> = r2,
          orig,
          pos,
@@ -495,9 +564,9 @@ defmodule ElixirJSON.Parser.String do
          c2,
          utf8?
        ) do
-    v3 = decode_hex4(a3, b3, c3, d3)
+    v3 = bmp_hex4(a3, b3, c3, d3)
 
-    if v3 >= 0 and (v3 &&& 0xF800) != 0xD800 do
+    if v3 >= 0 do
       scan_esc_scan(
         rest3,
         orig,
@@ -511,7 +580,7 @@ defmodule ElixirJSON.Parser.String do
     end
   end
 
-  defp scan_u_tail(rest, orig, pos, acc, c1, c2, utf8?),
+  defp scan_u_tail4(rest, orig, pos, acc, c1, c2, utf8?),
     do: scan_esc_scan(rest, orig, pos, 0, <<acc::binary, c1::utf8, c2::utf8>>, utf8?)
 
   defp scan_esc_ascii(<<w::56, rest::binary>> = bin, orig, start, len, acc) do
@@ -691,7 +760,12 @@ defmodule ElixirJSON.Parser.String do
     end
   end
 
-  @compile {:inline, decode_hex4: 4}
+  @compile {:inline, decode_hex4: 4, bmp_hex4: 4}
+  defp bmp_hex4(a, b, c, d) do
+    v = decode_hex4(a, b, c, d)
+    if v >= 0 and (v &&& 0xF800) != 0xD800, do: v, else: -1
+  end
+
   defp decode_hex4(a, b, c, d)
        when a in ?0..?f and b in ?0..?f and c in ?0..?f and d in ?0..?f do
     v1 = elem(@hex_lut, a - ?0)
