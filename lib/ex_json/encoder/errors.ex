@@ -9,36 +9,87 @@ defmodule ExJSON.Decoder.UnexpectedEndOfBufferError do
   @moduledoc """
   Thrown when the json payload is incomplete
   """
-  defexception message: "Invalid JSON - unexpected end of buffer"
+  defexception message: "Invalid JSON - unexpected end of buffer", position: nil
+
+  @impl Exception
+  def message(%{position: pos}) when is_integer(pos) do
+    "Invalid JSON - unexpected end of buffer at position #{pos}"
+  end
+
+  def message(%{message: msg}), do: msg
 end
 
 defmodule ExJSON.Decoder.UnexpectedTokenError do
   @moduledoc """
   Thrown when the json payload is invalid
   """
-  defexception token: nil
+  defexception token: nil, position: nil
+
+  @max_token_preview 64
 
   @doc """
     Invalid JSON - Unexpected token
   """
+  @impl Exception
+  def message(%{token: token, position: pos}) when is_integer(pos) do
+    "Invalid JSON - unexpected token at position #{pos} >>#{format_token(token)}<<"
+  end
+
   def message(exception) do
     "Invalid JSON - unexpected token >>#{format_token(exception.token)}<<"
   end
 
-  defp format_token(token) when is_binary(token) do
+  @doc false
+  @spec token_position(binary(), term()) :: non_neg_integer() | nil
+  def token_position(bin, token) when is_binary(bin) and is_binary(token) do
+    bin_size = byte_size(bin)
+    tok_size = byte_size(token)
+
+    if tok_size <= bin_size and binary_part(bin, bin_size - tok_size, tok_size) == token do
+      bin_size - tok_size
+    else
+      case :binary.match(bin, token) do
+        {pos, _len} -> pos
+        :nomatch -> nil
+      end
+    end
+  end
+
+  def token_position(bin, token) when is_binary(bin) and is_list(token) do
+    case :unicode.characters_to_binary(token) do
+      tok_bin when is_binary(tok_bin) -> token_position(bin, tok_bin)
+      _ -> nil
+    end
+  rescue
+    ArgumentError -> nil
+  end
+
+  def token_position(_bin, _token), do: nil
+
+  defp format_token(token) when is_binary(token) and byte_size(token) <= @max_token_preview do
     case :unicode.characters_to_binary(token) do
       ^token -> token
       _ -> inspect(token)
     end
   end
 
+  defp format_token(token) when is_binary(token) do
+    head = binary_part(token, 0, @max_token_preview)
+
+    case :unicode.characters_to_binary(head) do
+      ^head -> head <> "..."
+      {:incomplete, valid, _} when byte_size(valid) > 0 -> valid <> "..."
+      _ -> inspect(head) <> "..."
+    end
+  end
+
   defp format_token(token) when is_list(token) do
     case :unicode.characters_to_binary(token) do
-      bin when is_binary(bin) -> bin
-      _ -> inspect(token)
+      bin when is_binary(bin) -> format_token(bin)
+      _ -> inspect(token, limit: 32)
     end
   rescue
-    ArgumentError -> inspect(token)
+    ArgumentError -> inspect(token, limit: 32)
   end
 
   defp format_token(token) when is_atom(token) or is_number(token), do: to_string(token)
@@ -54,6 +105,7 @@ defmodule ExJSON.Encoder.Error do
   @doc """
     Invalid Term
   """
+  @impl Exception
   def message(exception) do
     error_message = "An error occurred while encoding the JSON object"
 

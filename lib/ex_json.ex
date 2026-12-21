@@ -8,6 +8,8 @@ defmodule ExJSON do
   import ExJSON.Logger
 
   alias ExJSON.Decoder
+  alias ExJSON.Decoder.UnexpectedEndOfBufferError
+  alias ExJSON.Decoder.UnexpectedTokenError
   alias ExJSON.Encoder.Helpers
   alias ExJSON.Encoder.Options, as: EncodeOptions
   alias ExJSON.Formatter
@@ -25,7 +27,13 @@ defmodule ExJSON do
           | {:pretty, boolean() | Formatter.opts()}
   @type keys_opt :: :strings | :atoms | :atoms! | (String.t() -> term())
   @type strings_opt :: :reference | :copy
-  @type decode_opt :: {:keys, keys_opt()} | {:strings, strings_opt()}
+  @type objects_opt :: :maps | :ordered_objects
+  @type floats_opt :: :native | :decimals
+  @type decode_opt ::
+          {:keys, keys_opt()}
+          | {:strings, strings_opt()}
+          | {:objects, objects_opt()}
+          | {:floats, floats_opt()}
 
   @doc """
   Returns a JSON string representation of the Elixir term.
@@ -107,6 +115,10 @@ defmodule ExJSON do
       object key string. Avoid `:atoms` on untrusted input because atoms are not garbage collected.
     * `:strings` - `:reference` (default) or `:copy` (copies decoded strings so they do not retain
       references to the original input binary).
+    * `:objects` - `:maps` (default) or `:ordered_objects` (returns `ExJSON.OrderedObject` structs
+      preserving JSON key order).
+    * `:floats` - `:native` (default) or `:decimals` (decodes JSON floats into `Decimal` structs
+      when `Decimal` is available).
 
   ## Examples
 
@@ -162,14 +174,17 @@ defmodule ExJSON do
           "#{__MODULE__}.decode!(#{inspect(bitstring_or_char_list)}) unexpected token #{inspect(tok)}"
         end)
 
-        raise ExJSON.Decoder.UnexpectedTokenError, token: tok
+        raise UnexpectedTokenError,
+          token: tok,
+          position: charlist_error_position(bitstring_or_char_list, tok)
 
       {:error, :unexpected_end_of_buffer} ->
         log(:debug, fn ->
           "#{__MODULE__}.decode!(#{inspect(bitstring_or_char_list)}) end of buffer"
         end)
 
-        raise ExJSON.Decoder.UnexpectedEndOfBufferError
+        raise UnexpectedEndOfBufferError,
+          position: charlist_eof_position(bitstring_or_char_list)
 
       e ->
         log(:debug, fn ->
@@ -186,4 +201,26 @@ defmodule ExJSON do
       parsed -> DecodeOptions.decode!(input, parsed)
     end
   end
+
+  defp charlist_error_position(input, tok) when is_list(input) do
+    case :unicode.characters_to_binary(input) do
+      bin when is_binary(bin) -> UnexpectedTokenError.token_position(bin, tok)
+      _ -> nil
+    end
+  rescue
+    ArgumentError -> nil
+  end
+
+  defp charlist_error_position(_input, _tok), do: nil
+
+  defp charlist_eof_position(input) when is_list(input) do
+    case :unicode.characters_to_binary(input) do
+      bin when is_binary(bin) -> byte_size(bin)
+      _ -> nil
+    end
+  rescue
+    ArgumentError -> nil
+  end
+
+  defp charlist_eof_position(_input), do: nil
 end

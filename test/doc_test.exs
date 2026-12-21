@@ -6,6 +6,10 @@ defmodule DocTest do
   doctest ExJSON
 
   doctest ExJSON.Encoder
+  doctest ExJSON.Fragment
+  doctest ExJSON.OrderedObject
+  doctest ExJSON.Helpers
+  doctest ExJSON.Sigil
 
   doctest ExJSON.Parser
   doctest ExJSON.Parser.String

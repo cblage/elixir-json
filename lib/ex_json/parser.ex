@@ -5,6 +5,8 @@ defmodule ExJSON.Parser do
 
   import Bitwise
 
+  alias ExJSON.Decoder.UnexpectedEndOfBufferError
+  alias ExJSON.Decoder.UnexpectedTokenError
   alias ExJSON.Parser.Core, as: CoreParser
   alias ExJSON.Parser.Number, as: NumberParser
   alias ExJSON.Parser.String, as: StringParser
@@ -93,13 +95,15 @@ defmodule ExJSON.Parser do
   @spec decode!(binary) :: term
   def decode!(bin) when is_binary(bin) do
     {val, rest, _pos} = parse_value(bin, bin, 0)
-    finish_decode!(rest, val)
+    finish_decode!(rest, val, bin)
   catch
     :throw, :unexpected_end_of_buffer ->
-      raise ExJSON.Decoder.UnexpectedEndOfBufferError
+      raise UnexpectedEndOfBufferError, position: byte_size(bin)
 
     :throw, {:unexpected_token, token} ->
-      raise ExJSON.Decoder.UnexpectedTokenError, token: token
+      raise UnexpectedTokenError,
+        token: token,
+        position: UnexpectedTokenError.token_position(bin, token)
   end
 
   @doc false
@@ -142,13 +146,16 @@ defmodule ExJSON.Parser do
   defp finish_decode(<<>>, val), do: {:ok, val}
   defp finish_decode(other, _val), do: {:error, {:unexpected_token, other}}
 
-  defp finish_decode!(<<ws, rest::binary>>, val) when ws in [?\s, ?\n, ?\r, ?\t],
-    do: finish_decode!(rest, val)
+  defp finish_decode!(<<ws, rest::binary>>, val, orig) when ws in [?\s, ?\n, ?\r, ?\t],
+    do: finish_decode!(rest, val, orig)
 
-  defp finish_decode!(<<>>, val), do: val
+  defp finish_decode!(<<>>, val, _orig), do: val
 
-  defp finish_decode!(other, _val),
-    do: raise(ExJSON.Decoder.UnexpectedTokenError, token: other)
+  defp finish_decode!(other, _val, orig) do
+    raise UnexpectedTokenError,
+      token: other,
+      position: UnexpectedTokenError.token_position(orig, other)
+  end
 
   # Top-level value dispatch (parse_value skips leading whitespace; parse_value_strict does not).
   defp parse_value(<<ws, rest::binary>>, orig, pos) when ws in [?\s, ?\n, ?\r, ?\t],

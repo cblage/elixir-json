@@ -144,6 +144,9 @@ defmodule ExJSON.Encoder.Helpers do
   def encode_iodata_default(term), do: encode_iodata(term, check_pattern())
 
   @doc false
+  def encode_pairs_default(pairs), do: encode_pairs(pairs, check_pattern())
+
+  @doc false
   def escape_inner_json(binary), do: escape_inner(binary, check_pattern())
 
   defp escape_pattern do

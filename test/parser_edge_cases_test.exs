@@ -162,13 +162,19 @@ defmodule ExJSON.ParserEdgeCasesTest do
       assert {:error, {:unexpected_token, <<5::3>>}} = Parser.decode(<<5::3>>)
       assert Parser.decode!("  42  ") == 42
 
-      assert_raise ExJSON.Decoder.UnexpectedTokenError,
-                   "Invalid JSON - unexpected token >>trailing<<",
-                   fn -> Parser.decode!("1 trailing") end
+      err =
+        assert_raise ExJSON.Decoder.UnexpectedTokenError,
+                     "Invalid JSON - unexpected token at position 2 >>trailing<<",
+                     fn -> Parser.decode!("1 trailing") end
 
-      assert_raise ExJSON.Decoder.UnexpectedEndOfBufferError, fn ->
-        Parser.decode!("[1,")
-      end
+      assert err.position == 2
+
+      eof_err =
+        assert_raise ExJSON.Decoder.UnexpectedEndOfBufferError,
+                     "Invalid JSON - unexpected end of buffer at position 3",
+                     fn -> Parser.decode!("[1,") end
+
+      assert eof_err.position == 3
     end
 
     test "covers ExJSON.Parser.Number.parse/1 edge cases" do
