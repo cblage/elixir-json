@@ -76,7 +76,7 @@ defmodule ExJSON.Encoder.Helpers do
   def encode_string(""), do: {:ok, "\"\""}
 
   def encode_string(binary) when is_binary(binary) do
-    {:ok, :erlang.iolist_to_binary([?", escape_inner(binary, check_pattern()), ?"])}
+    {:ok, :erlang.iolist_to_binary([?", escape_inner(binary, check_pattern()) | "\""])}
   catch
     :throw, {:ex_json_encode_error, reason} -> {:error, reason}
   end
@@ -151,7 +151,7 @@ defmodule ExJSON.Encoder.Helpers do
   defp encode_iodata("", _cc), do: "\"\""
 
   defp encode_iodata(binary, cc) when is_binary(binary) do
-    [?", escape_inner(binary, cc), ?"]
+    [?", escape_inner(binary, cc) | "\""]
   end
 
   defp encode_iodata(number, _cc) when is_integer(number) and number >= 0 and number < 256 do
@@ -525,8 +525,7 @@ defmodule ExJSON.Encoder.Helpers do
 
       byte_size(binary) - pos >= 64 ->
         <<_::binary-size(^pos), rest::binary>> = binary
-        tail_io = escape_swar_hit(rest, binary, pos, 0, byte)
-        if pos == 0, do: tail_io, else: [binary_part(binary, 0, pos) | tail_io]
+        escape_swar_tail(rest, binary, 0, pos)
 
       true ->
         escape_ascii_hit(binary, pos, byte, cc)
@@ -535,32 +534,6 @@ defmodule ExJSON.Encoder.Helpers do
 
   # Single-pass SWAR escaping for large ASCII-escape tails (< 512 MiB); packs {start, len} into
   # one fixnum so the 3-argument inner loops keep match-context reuse and SWAR words in X registers.
-  defp escape_swar_hit(<<?\n, ?\n, rest::binary>>, orig, start, len, _byte) do
-    if len == 0 do
-      ["\\n\\n" | escape_swar_28(rest, orig, (start + 2) <<< @sl_shift)]
-    else
-      [
-        binary_part(orig, start, len),
-        "\\n\\n"
-        | escape_swar_28(rest, orig, (start + len + 2) <<< @sl_shift)
-      ]
-    end
-  end
-
-  defp escape_swar_hit(<<_b, rest::binary>>, orig, start, len, byte) do
-    esc = escape_byte(byte)
-
-    if len == 0 do
-      [esc | escape_swar_28(rest, orig, (start + 1) <<< @sl_shift)]
-    else
-      [
-        binary_part(orig, start, len),
-        esc
-        | escape_swar_28(rest, orig, (start + len + 1) <<< @sl_shift)
-      ]
-    end
-  end
-
   defp escape_swar_28(<<w1::56, w2::56, w3::56, w4::56, rest::binary>> = bin, orig, sl) do
     if ((w1 ||| w2 ||| w3 ||| w4) &&& @high7) == 0 and
          (swar_ascii_mask7(w1) &&& swar_ascii_mask7(w2) &&&
@@ -599,29 +572,197 @@ defmodule ExJSON.Encoder.Helpers do
        when c >= 0x20 and c < 0x80 and c != ?" and c != ?\\,
        do: escape_swar_tail(rest, orig, start, len + 1)
 
+  defp escape_swar_tail(<<?\n, ?\n, rest::binary>>, orig, start, len) do
+    if len == 0 do
+      ["\\n\\n" | escape_swar_28(rest, orig, (start + 2) <<< @sl_shift)]
+    else
+      [
+        slice_io(orig, start, len),
+        "\\n\\n"
+        | escape_swar_28(rest, orig, (start + len + 2) <<< @sl_shift)
+      ]
+    end
+  end
+
+  defp escape_swar_tail(<<?\n, rest::binary>>, orig, start, len) do
+    if len == 0 do
+      ["\\n" | escape_swar_28(rest, orig, (start + 1) <<< @sl_shift)]
+    else
+      [
+        slice_io(orig, start, len),
+        "\\n"
+        | escape_swar_28(rest, orig, (start + len + 1) <<< @sl_shift)
+      ]
+    end
+  end
+
+  defp escape_swar_tail(<<?", rest::binary>>, orig, start, len) do
+    if len == 0 do
+      ["\\\"" | escape_swar_28(rest, orig, (start + 1) <<< @sl_shift)]
+    else
+      [
+        slice_io(orig, start, len),
+        "\\\""
+        | escape_swar_28(rest, orig, (start + len + 1) <<< @sl_shift)
+      ]
+    end
+  end
+
+  defp escape_swar_tail(<<?\\, rest::binary>>, orig, start, len) do
+    if len == 0 do
+      ["\\\\" | escape_swar_28(rest, orig, (start + 1) <<< @sl_shift)]
+    else
+      [
+        slice_io(orig, start, len),
+        "\\\\"
+        | escape_swar_28(rest, orig, (start + len + 1) <<< @sl_shift)
+      ]
+    end
+  end
+
+  defp escape_swar_tail(<<c, rest::binary>>, orig, start, len) when c < 0x80 do
+    esc = escape_byte(c)
+
+    if len == 0 do
+      [esc | escape_swar_28(rest, orig, (start + 1) <<< @sl_shift)]
+    else
+      [
+        slice_io(orig, start, len),
+        esc
+        | escape_swar_28(rest, orig, (start + len + 1) <<< @sl_shift)
+      ]
+    end
+  end
+
   defp escape_swar_tail(<<>>, orig, start, len) do
-    if len == 0, do: [], else: [binary_part(orig, start, len)]
+    if len == 0, do: [], else: binary_part(orig, start, len)
   end
 
-  defp escape_swar_tail(<<c, _::binary>> = bin, orig, start, len) when c < 0x80 do
-    escape_swar_hit(bin, orig, start, len, c)
-  end
-
-  defp escape_swar_tail(_bin, orig, start, len) do
+  defp escape_swar_tail(bin, orig, start, len) do
     pos = start + len
-    tail = binary_part(orig, pos, byte_size(orig) - pos)
+    check = if pos < 256, do: orig, else: binary_part(orig, pos, byte_size(orig) - pos)
 
-    case :unicode.characters_to_binary(tail) do
-      ^tail ->
-        rest_io = escape_bulk_matches(tail, tail, 0)
-        if len == 0, do: [rest_io], else: [binary_part(orig, start, len), rest_io]
+    case :unicode.characters_to_binary(check) do
+      ^check ->
+        escape_utf8_28(bin, orig, start <<< @sl_shift ||| len)
 
       _ ->
         throw({:ex_json_encode_error, :invalid_utf8})
     end
   end
 
-  @compile {:inline, safe_ascii7?: 1, swar_ascii_mask7: 1}
+  # Single-pass SWAR escaping for validated UTF-8 strings (< 512 MiB); emits non-ASCII bytes
+  # verbatim and avoids :binary.matches/2 tuple-list and :lists.reverse/2 overhead.
+  defp escape_utf8_start(<<rest::binary>>, orig, sl), do: escape_utf8_28(rest, orig, sl)
+
+  defp escape_utf8_28(<<w1::56, w2::56, w3::56, w4::56, rest::binary>> = bin, orig, sl) do
+    if (swar_utf8_safe7(w1) &&& swar_utf8_safe7(w2) &&&
+          swar_utf8_safe7(w3) &&& swar_utf8_safe7(w4)) == @high7 do
+      escape_utf8_28(rest, orig, sl + 28)
+    else
+      escape_utf8_14(bin, orig, sl)
+    end
+  end
+
+  defp escape_utf8_28(bin, orig, sl), do: escape_utf8_14(bin, orig, sl)
+
+  defp escape_utf8_14(<<w1::56, w2::56, rest::binary>> = bin, orig, sl) do
+    if (swar_utf8_safe7(w1) &&& swar_utf8_safe7(w2)) == @high7 do
+      escape_utf8_7(rest, orig, sl >>> @sl_shift, (sl &&& @sl_mask) + 14)
+    else
+      escape_utf8_7(bin, orig, sl >>> @sl_shift, sl &&& @sl_mask)
+    end
+  end
+
+  defp escape_utf8_14(bin, orig, sl),
+    do: escape_utf8_7(bin, orig, sl >>> @sl_shift, sl &&& @sl_mask)
+
+  defp escape_utf8_7(<<w::56, rest::binary>> = bin, orig, start, len) do
+    if swar_utf8_safe7(w) == @high7 do
+      escape_utf8_7(rest, orig, start, len + 7)
+    else
+      escape_utf8_tail(bin, orig, start, len)
+    end
+  end
+
+  defp escape_utf8_7(bin, orig, start, len), do: escape_utf8_tail(bin, orig, start, len)
+
+  defp escape_utf8_tail(<<c, rest::binary>>, orig, start, len)
+       when c >= 0x20 and c != ?" and c != ?\\,
+       do: escape_utf8_tail(rest, orig, start, len + 1)
+
+  defp escape_utf8_tail(<<?\n, ?\n, rest::binary>>, orig, start, len) do
+    if len == 0 do
+      ["\\n\\n" | escape_utf8_28(rest, orig, (start + 2) <<< @sl_shift)]
+    else
+      [
+        slice_io(orig, start, len),
+        "\\n\\n"
+        | escape_utf8_28(rest, orig, (start + len + 2) <<< @sl_shift)
+      ]
+    end
+  end
+
+  defp escape_utf8_tail(<<?\n, rest::binary>>, orig, start, len) do
+    if len == 0 do
+      ["\\n" | escape_utf8_28(rest, orig, (start + 1) <<< @sl_shift)]
+    else
+      [
+        slice_io(orig, start, len),
+        "\\n"
+        | escape_utf8_28(rest, orig, (start + len + 1) <<< @sl_shift)
+      ]
+    end
+  end
+
+  defp escape_utf8_tail(<<?", rest::binary>>, orig, start, len) do
+    if len == 0 do
+      ["\\\"" | escape_utf8_28(rest, orig, (start + 1) <<< @sl_shift)]
+    else
+      [
+        slice_io(orig, start, len),
+        "\\\""
+        | escape_utf8_28(rest, orig, (start + len + 1) <<< @sl_shift)
+      ]
+    end
+  end
+
+  defp escape_utf8_tail(<<?\\, rest::binary>>, orig, start, len) do
+    if len == 0 do
+      ["\\\\" | escape_utf8_28(rest, orig, (start + 1) <<< @sl_shift)]
+    else
+      [
+        slice_io(orig, start, len),
+        "\\\\"
+        | escape_utf8_28(rest, orig, (start + len + 1) <<< @sl_shift)
+      ]
+    end
+  end
+
+  defp escape_utf8_tail(<<c, rest::binary>>, orig, start, len) do
+    esc = escape_byte(c)
+
+    if len == 0 do
+      [esc | escape_utf8_28(rest, orig, (start + 1) <<< @sl_shift)]
+    else
+      [
+        slice_io(orig, start, len),
+        esc
+        | escape_utf8_28(rest, orig, (start + len + 1) <<< @sl_shift)
+      ]
+    end
+  end
+
+  defp escape_utf8_tail(<<>>, orig, 0, _len), do: orig
+
+  defp escape_utf8_tail(<<>>, orig, start, len) do
+    if len == 0, do: [], else: binary_part(orig, start, len)
+  end
+
+  @compile {:inline, slice_io: 3, safe_ascii7?: 1, swar_ascii_mask7: 1, swar_utf8_safe7: 1}
+  defp slice_io(orig, start, 1), do: :binary.at(orig, start)
+  defp slice_io(orig, start, len), do: binary_part(orig, start, len)
+
   defp safe_ascii7?(w) do
     (w &&& @high7) == 0 and (swar_ascii_mask7(w) &&& @high7) == @high7
   end
@@ -630,12 +771,26 @@ defmodule ExJSON.Encoder.Helpers do
     w + @add60_7 &&& bxor(w, @quot7) + @low7 &&& bxor(w, @bslh7) + @low7
   end
 
+  defp swar_utf8_safe7(w) do
+    w_low = w &&& @low7
+
+    ((w_low + @add60_7 &&& bxor(w_low, @quot7) + @low7 &&& bxor(w_low, @bslh7) + @low7) ||| w) &&&
+      @high7
+  end
+
   defp escape_bulk(binary, pos) do
     tail = if pos == 0, do: binary, else: binary_part(binary, pos, byte_size(binary) - pos)
 
     case :unicode.characters_to_binary(tail) do
-      ^tail -> escape_bulk_matches(binary, tail, pos)
-      _ -> throw({:ex_json_encode_error, :invalid_utf8})
+      ^tail ->
+        if byte_size(binary) < @sl_limit do
+          escape_utf8_start(tail, binary, pos)
+        else
+          escape_bulk_matches(binary, tail, pos)
+        end
+
+      _ ->
+        throw({:ex_json_encode_error, :invalid_utf8})
     end
   end
 

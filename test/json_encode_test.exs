@@ -389,4 +389,48 @@ defmodule JSONEncodeTest do
       assert {:ok, _} = ExJSON.decode(encoded)
     end
   end
+
+  test "UTF-8 forward SWAR escaping handles unescaped, 1-byte spans, 28/14/7 chunks, and >256-byte transitions" do
+    # Pure UTF-8 strings (no escapes) at pos == 0 and pos > 0 across 1..80 byte lengths.
+    for prefix <- ["", "a", String.duplicate("a", 30)],
+        utf8 <- ["é", "日本語", String.duplicate("é", 20), String.duplicate("🚀", 15)] do
+      s = prefix <> utf8
+      encoded = ExJSON.encode!(s)
+      iodata = ExJSON.encode_to_iodata!(s)
+      assert encoded == "\"" <> s <> "\""
+      assert IO.iodata_to_binary(iodata) == encoded
+      assert ExJSON.decode!(encoded) == s
+    end
+
+    # UTF-8 strings with escapes spanning 0, 1, 7, 14, 28, and >256 byte runs plus every escape kind.
+    cases = [
+      "é\n\n" <> "x" <> "\\n\\n" <> "\"a\\b" <> "\tc\rd\be\f" <> <<0x00, 0x1F>> <> "Ω",
+      "é" <>
+        String.duplicate("α", 16) <>
+        "\n\n" <>
+        "z" <>
+        "\n" <>
+        "q" <>
+        "\"" <>
+        "w" <>
+        "\\" <>
+        String.duplicate("β", 10) <>
+        "\n",
+      "é" <> String.duplicate("a", 28) <> "\n" <> String.duplicate("b", 14) <> "\"" <> "x",
+      "\n" <> String.duplicate("a", 300) <> "héllo\n\n\"x\\y" <> <<0x01>> <> "end",
+      "\n" <> String.duplicate("a", 300) <> "héllo"
+    ]
+
+    for s <- cases do
+      encoded = ExJSON.encode!(s)
+      iodata = ExJSON.encode_to_iodata!(s)
+      assert IO.iodata_to_binary(iodata) == encoded
+      assert ExJSON.decode!(encoded) == s
+    end
+
+    # Invalid UTF-8 after >256-byte ASCII-escape prefix must still return {:error, :invalid_utf8}.
+    bad_far = "\n" <> String.duplicate("a", 300) <> <<0xFF>> <> "tail"
+    assert ExJSON.encode(bad_far) == {:error, :invalid_utf8}
+    assert ExJSON.encode_to_iodata(bad_far) == {:error, :invalid_utf8}
+  end
 end
