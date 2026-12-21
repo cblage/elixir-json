@@ -344,4 +344,49 @@ defmodule JSONEncodeTest do
       assert ElixirJSON.encode_to_iodata(bad) == {:error, :invalid_utf8}
     end
   end
+
+  test "long-string SWAR scan handles 28-byte threshold, escapes, UTF-8 boundaries, and invalid UTF-8" do
+    # Pure ASCII lengths across 27/28/35/42/49/55/56/63/64 byte chunk boundaries
+    for len <- [27, 28, 29, 34, 35, 41, 42, 48, 49, 55, 56, 57, 63, 64] do
+      s = String.duplicate("a", len)
+      assert ElixirJSON.encode!(s) == "\"" <> s <> "\""
+      assert IO.iodata_to_binary(ElixirJSON.encode_to_iodata!(s)) == "\"" <> s <> "\""
+    end
+
+    # Escapes and multi-byte UTF-8 at every byte offset across 28+14+7+6-byte chunks
+    for pos <- [0, 1, 6, 7, 13, 14, 20, 21, 27, 28, 34, 35, 41, 42, 48, 49, 54, 55] do
+      for insert <- [<<0x00>>, <<0x1F>>, "\"", "\\", "\n", "é", "🚀"] do
+        s = String.duplicate("a", pos) <> insert <> String.duplicate("b", 56 - pos)
+        encoded = ElixirJSON.encode!(s)
+        assert IO.iodata_to_binary(ElixirJSON.encode_to_iodata!(s)) == encoded
+        assert ElixirJSON.decode!(encoded) == s
+      end
+
+      bad = String.duplicate("a", pos) <> <<0xFF>> <> String.duplicate("b", 56 - pos)
+      assert ElixirJSON.encode(bad) == {:error, :invalid_utf8}
+      assert ElixirJSON.encode_to_iodata(bad) == {:error, :invalid_utf8}
+    end
+
+    # Escape before invalid UTF-8 inside a 28..63-byte string
+    bad_mixed = String.duplicate("a", 5) <> "\"" <> String.duplicate("b", 30) <> <<0xFF>>
+    assert ElixirJSON.encode(bad_mixed) == {:error, :invalid_utf8}
+    assert ElixirJSON.encode_to_iodata(bad_mixed) == {:error, :invalid_utf8}
+  end
+
+  test "arrays of maps and structs encode consistently across empty and non-empty elements" do
+    cases = [
+      [%{}],
+      [%{}, %{}],
+      [%{"a" => 1}, %{}, %{"b" => "long-ascii-string-over-twenty-eight-bytes"}],
+      [%{}, %{"x" => [%{"y" => 2}, %{}]}],
+      [%User{name: "Ada", age: 36}, %{}, %{"ok" => true}]
+    ]
+
+    for input <- cases do
+      encoded = ElixirJSON.encode!(input)
+      iodata = ElixirJSON.encode_to_iodata!(input)
+      assert IO.iodata_to_binary(iodata) == encoded
+      assert {:ok, _} = ElixirJSON.decode(encoded)
+    end
+  end
 end

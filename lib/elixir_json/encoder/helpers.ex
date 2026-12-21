@@ -180,6 +180,15 @@ defmodule ElixirJSON.Encoder.Helpers do
 
   defp encode_iodata([], _cc), do: "[]"
 
+  defp encode_iodata([head | tail], cc)
+       when is_map(head) and not is_struct(head) and map_size(head) == 0 do
+    ["[{}" | encode_array_rest(tail, cc)]
+  end
+
+  defp encode_iodata([head | tail], cc) when is_map(head) and not is_struct(head) do
+    [?[, encode_map(head, cc) | encode_array_rest(tail, cc)]
+  end
+
   defp encode_iodata(["" | tail], cc) do
     ["[\"\"" | encode_array_rest(tail, cc)]
   end
@@ -259,6 +268,15 @@ defmodule ElixirJSON.Encoder.Helpers do
   end
 
   defp encode_array_rest([], _cc), do: [?]]
+
+  defp encode_array_rest([head | tail], cc)
+       when is_map(head) and not is_struct(head) and map_size(head) == 0 do
+    [",{}" | encode_array_rest(tail, cc)]
+  end
+
+  defp encode_array_rest([head | tail], cc) when is_map(head) and not is_struct(head) do
+    [?,, encode_map(head, cc) | encode_array_rest(tail, cc)]
+  end
 
   defp encode_array_rest(["" | tail], cc) do
     [",\"\"" | encode_array_rest(tail, cc)]
@@ -412,16 +430,89 @@ defmodule ElixirJSON.Encoder.Helpers do
              @high7 do
         binary
       else
-        case :binary.match(binary, cc) do
-          :nomatch -> binary
-          {pos, 1} -> escape_hit(binary, pos, cc)
-        end
+        escape_long(binary, sz, cc)
       end
     else
-      case :binary.match(binary, cc) do
-        :nomatch -> binary
-        {pos, 1} -> escape_hit(binary, pos, cc)
-      end
+      escape_long(binary, sz, cc)
+    end
+  end
+
+  # Strings >= 28 bytes bypass the 162-pattern :binary.match/2 scan via register-pinned 2-arg SWAR;
+  # 8..27-byte strings keep zero-allocation :binary.match/2 so short-string payloads avoid match-state churn.
+  defp escape_long(binary, sz, cc) when sz >= 28 do
+    case scan_ascii28(binary, 0) do
+      :ok -> binary
+      pos -> escape_hit(binary, pos, cc)
+    end
+  end
+
+  defp escape_long(binary, _sz, cc) do
+    case :binary.match(binary, cc) do
+      :nomatch -> binary
+      {pos, 1} -> escape_hit(binary, pos, cc)
+    end
+  end
+
+  defp scan_ascii28(<<w1::56, w2::56, w3::56, w4::56, rest::binary>>, pos) do
+    if ((w1 ||| w2 ||| w3 ||| w4) &&& @high7) == 0 and
+         (swar_ascii_mask7(w1) &&& swar_ascii_mask7(w2) &&&
+            swar_ascii_mask7(w3) &&& swar_ascii_mask7(w4) &&& @high7) == @high7 do
+      scan_ascii28(rest, pos + 28)
+    else
+      bad_pos28(w1, w2, w3, w4, pos)
+    end
+  end
+
+  defp scan_ascii28(bin, pos), do: scan_ascii14_once(bin, pos)
+
+  defp scan_ascii14_once(<<w1::56, w2::56, rest::binary>>, pos) do
+    if ((w1 ||| w2) &&& @high7) == 0 and
+         (swar_ascii_mask7(w1) &&& swar_ascii_mask7(w2) &&& @high7) == @high7 do
+      scan_ascii7_once(rest, pos + 14)
+    else
+      bad_pos14(w1, w2, pos)
+    end
+  end
+
+  defp scan_ascii14_once(bin, pos), do: scan_ascii7_once(bin, pos)
+
+  defp scan_ascii7_once(<<w::56, rest::binary>>, pos) do
+    if safe_ascii7?(w) do
+      scan_ascii_tail(rest, pos + 7)
+    else
+      bad_pos7(w, pos, 48)
+    end
+  end
+
+  defp scan_ascii7_once(bin, pos), do: scan_ascii_tail(bin, pos)
+
+  defp scan_ascii_tail(<<c, rest::binary>>, pos)
+       when c >= 0x20 and c < 0x80 and c != ?" and c != ?\\,
+       do: scan_ascii_tail(rest, pos + 1)
+
+  defp scan_ascii_tail(<<>>, _pos), do: :ok
+  defp scan_ascii_tail(_, pos), do: pos
+
+  defp bad_pos28(w1, w2, w3, w4, pos) do
+    cond do
+      not safe_ascii7?(w1) -> bad_pos7(w1, pos, 48)
+      not safe_ascii7?(w2) -> bad_pos7(w2, pos + 7, 48)
+      not safe_ascii7?(w3) -> bad_pos7(w3, pos + 14, 48)
+      true -> bad_pos7(w4, pos + 21, 48)
+    end
+  end
+
+  defp bad_pos14(w1, w2, pos) do
+    if safe_ascii7?(w1), do: bad_pos7(w2, pos + 7, 48), else: bad_pos7(w1, pos, 48)
+  end
+
+  defp bad_pos7(w, pos, shift) do
+    b = w >>> shift &&& 0xFF
+
+    if b < 0x20 or b >= 0x80 or b == ?" or b == ?\\ do
+      pos
+    else
+      bad_pos7(w, pos + 1, shift - 8)
     end
   end
 
@@ -530,7 +621,11 @@ defmodule ElixirJSON.Encoder.Helpers do
     end
   end
 
-  @compile {:inline, swar_ascii_mask7: 1}
+  @compile {:inline, safe_ascii7?: 1, swar_ascii_mask7: 1}
+  defp safe_ascii7?(w) do
+    (w &&& @high7) == 0 and (swar_ascii_mask7(w) &&& @high7) == @high7
+  end
+
   defp swar_ascii_mask7(w) do
     w + @add60_7 &&& bxor(w, @quot7) + @low7 &&& bxor(w, @bslh7) + @low7
   end
