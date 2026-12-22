@@ -67,8 +67,14 @@ defmodule ExJSON.MixProject do
       source_url: @source_url,
       extras: [
         "README.md",
+        "guides/migrating_from_jason.md",
+        "guides/migrating_from_stdlib_json.md",
+        "guides/streaming_and_security.md",
         "CHANGELOG.md",
         "LICENSE"
+      ],
+      groups_for_extras: [
+        Guides: ~r/guides\/.*/
       ],
       groups_for_modules: [
         "Core API": [
@@ -106,7 +112,7 @@ defmodule ExJSON.MixProject do
 
   defp package do
     [
-      files: ~w(lib mix.exs README.md CHANGELOG.md LICENSE),
+      files: ~w(lib guides mix.exs README.md CHANGELOG.md LICENSE),
       maintainers: ["cblage"],
       licenses: ["BSD-3-Clause"],
       links: %{"GitHub" => @source_url}
