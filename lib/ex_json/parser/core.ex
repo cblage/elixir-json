@@ -5,7 +5,6 @@ defmodule ExJSON.Parser.Core do
   import Bitwise
   import ExJSON.Parser.SWAR
 
-  alias ExJSON.Parser.Number, as: NumberParser
   alias ExJSON.Parser.String, as: StringParser
 
   # Borrow-free 56-bit (7-byte) SWAR constants fit inside a 60-bit BEAM fixnum.
@@ -20,12 +19,10 @@ defmodule ExJSON.Parser.Core do
   @seg_mask27 0x7FFFFFF
   @seg_esc_lit {"/", "\n", "\"", "\\", "\t", "\r", "\b", "\f", "//"}
 
-  # Exact IEEE 754 binary64 powers of 10 (10^0..10^22 are exact in binary64).
-  @pow10 {1.0, 1.0e1, 1.0e2, 1.0e3, 1.0e4, 1.0e5, 1.0e6, 1.0e7, 1.0e8, 1.0e9, 1.0e10, 1.0e11,
-          1.0e12, 1.0e13, 1.0e14, 1.0e15, 1.0e16, 1.0e17, 1.0e18, 1.0e19, 1.0e20, 1.0e21, 1.0e22}
-
   @compile {:inline,
             ret_val: 5,
+            ret_arr: 6,
+            ret_obj: 8,
             finish_map: 2,
             finish_arr: 1,
             finish_key_slice: 7,
@@ -49,6 +46,15 @@ defmodule ExJSON.Parser.Core do
 
   defp ret_val(rest, val, orig, pos, [count, key, obj_acc | stack]),
     do: finish_obj_val(rest, orig, pos, [{key, val} | obj_acc], count + 1, stack)
+
+  def_number_path(:arr, [arr_acc, stk])
+  def_number_path(:obj, [key, obj_acc, cnt, stk])
+
+  defp ret_arr(rest, val, orig, pos, arr_acc, stk),
+    do: finish_arr_val(rest, orig, pos, [val | arr_acc], stk)
+
+  defp ret_obj(rest, val, orig, pos, key, obj_acc, cnt, stk),
+    do: finish_obj_val(rest, orig, pos, [{key, val} | obj_acc], cnt + 1, stk)
 
   # Objects (track count to skip :lists.reverse when all keys are distinct)
   defp obj_start(<<?", rest::binary>>, orig, pos, stk),
@@ -159,18 +165,14 @@ defmodule ExJSON.Parser.Core do
   defp parse_colon(other, _orig, _pos, _key, _acc, _cnt, _stk),
     do: throw({:unexpected_token, other})
 
-  # Put 1-byte exponent clause ahead of 2-byte `?.` fraction clause so BEAM does not hoist
-  # `bs_get_tail` onto every plain `0` value.
   defp parse_obj_val(<<d, rest::binary>>, orig, pos, key, acc, cnt, stk) when d in ?1..?9,
     do: parse_pos_int_obj(rest, d - ?0, orig, pos <<< 5 ||| 1, key, acc, cnt, stk)
 
-  defp parse_obj_val(<<?0, e, rest::binary>>, orig, pos, key, acc, cnt, stk) when e in [?e, ?E] do
-    {val, after_val, next_pos} = NumberParser.parse_int_exp(rest, orig, pos, 1, e)
-    parse_obj_rest_bin(after_val, orig, next_pos, [{key, val} | acc], cnt + 1, stk)
-  end
+  defp parse_obj_val(<<?0, e, rest::binary>>, orig, pos, key, acc, cnt, stk) when e in [?e, ?E],
+    do: num_exp_obj(rest, 0, orig, pos, (pos + 2) <<< 7, key, acc, cnt, stk)
 
   defp parse_obj_val(<<?0, ?., d, rest::binary>>, orig, pos, key, acc, cnt, stk) when d in ?0..?9,
-    do: parse_frac_obj(rest, d - ?0, orig, (pos + 3) <<< 5 ||| 1, key, acc, cnt, stk)
+    do: num_frac7_obj(rest, d - ?0, orig, (pos + 3) <<< 12 ||| 193, key, acc, cnt, stk)
 
   defp parse_obj_val(<<?0, rest::binary>>, orig, pos, key, acc, cnt, stk),
     do: finish_obj_val(rest, orig, pos + 1, [{key, 0} | acc], cnt + 1, stk)
@@ -190,15 +192,8 @@ defmodule ExJSON.Parser.Core do
   defp parse_obj_val(<<?f, ?a, ?l, ?s, ?e, rest::binary>>, orig, pos, key, acc, cnt, stk),
     do: finish_obj_val(rest, orig, pos + 5, [{key, false} | acc], cnt + 1, stk)
 
-  defp parse_obj_val(<<?-, ?0, rest::binary>>, orig, pos, key, acc, cnt, stk) do
-    {val, after_val, next_pos} = NumberParser.parse_neg_zero(rest, orig, pos)
-    finish_obj_val_bin(after_val, orig, next_pos, [{key, val} | acc], cnt + 1, stk)
-  end
-
-  defp parse_obj_val(<<?-, d, rest::binary>>, orig, pos, key, acc, cnt, stk) when d in ?1..?9 do
-    {val, after_val, next_pos} = NumberParser.parse_neg_int(rest, d - ?0, orig, pos, 2)
-    finish_obj_val_bin(after_val, orig, next_pos, [{key, val} | acc], cnt + 1, stk)
-  end
+  defp parse_obj_val(<<?-, d, rest::binary>>, orig, pos, key, acc, cnt, stk) when d in ?0..?9,
+    do: num_neg_obj(rest, d - ?0, orig, (pos + 2) <<< 12 ||| 160, key, acc, cnt, stk)
 
   defp parse_obj_val(<<?", rest::binary>>, orig, pos, key, acc, cnt, stk),
     do: scan_str_obj(rest, orig, pos + 1, 0, key, acc, cnt, stk)
@@ -573,16 +568,13 @@ defmodule ExJSON.Parser.Core do
       binary_part(orig, s, l)::binary>>
   end
 
-  # Boundary wrappers start a fresh match context once after external StringParser/NumberParser
-  # tuple returns so hot continuations keep bs_start_match4=[:resume].
+  # Boundary wrappers start a fresh match context once after external StringParser tuple
+  # returns so hot continuations keep bs_start_match4=[:resume].
   defp finish_key_bin(<<rest::binary>>, orig, pos, key, acc, cnt, stk),
     do: finish_key(rest, orig, pos, key, acc, cnt, stk)
 
   defp finish_obj_val_bin(<<rest::binary>>, orig, pos, acc, cnt, stk),
     do: finish_obj_val(rest, orig, pos, acc, cnt, stk)
-
-  defp parse_obj_rest_bin(<<rest::binary>>, orig, pos, acc, cnt, stk),
-    do: parse_obj_rest(rest, orig, pos, acc, cnt, stk)
 
   defp finish_obj_val(<<?,, ?", rest::binary>>, orig, pos, acc, cnt, stk),
     do: scan_str_key(rest, orig, pos + 2, 0, acc, cnt, stk)
@@ -608,68 +600,34 @@ defmodule ExJSON.Parser.Core do
   defp finish_obj_val(rest, orig, pos, acc, cnt, stk),
     do: parse_obj_rest(rest, orig, pos, acc, cnt, stk)
 
-  # Hot positive integer and Clinger exact binary64 decimal fast paths inside objects.
-  # Packing `sl = start <<< 5 ||| len` and `pf = pos <<< 5 ||| frac` keeps arity at 8; putting
-  # `e/E` ahead of `?.` prevents BEAM from hoisting `bs_get_tail` onto every integer.
+  # `sl` packs the start and the length of the integer (`start <<< 5 ||| len`) to keep arity at 8.
+  # The num_* functions for all other numbers come from def_number_path/2.
   defp parse_pos_int_obj(<<d, rest::binary>>, acc, orig, sl, key, obj_acc, cnt, stk)
        when d in ?0..?9 and (sl &&& 31) < 18,
        do: parse_pos_int_obj(rest, acc * 10 + (d - ?0), orig, sl + 1, key, obj_acc, cnt, stk)
 
-  defp parse_pos_int_obj(<<d, rest::binary>>, _acc, orig, sl, key, obj_acc, cnt, stk)
+  defp parse_pos_int_obj(<<d, rest::binary>>, acc, orig, sl, key, obj_acc, cnt, stk)
        when d in ?0..?9 do
-    {val, after_val, next_pos} = NumberParser.parse_big_int(rest, orig, sl >>> 5, (sl &&& 31) + 1)
-    finish_obj_val_bin(after_val, orig, next_pos, [{key, val} | obj_acc], cnt + 1, stk)
+    len = (sl &&& 31) + 1
+    n = ((sl >>> 5) + len) <<< 12 ||| (len <<< 6 ||| 1)
+    num_big_obj(rest, acc, d - ?0, orig, n, key, obj_acc, cnt, stk)
   end
 
-  defp parse_pos_int_obj(<<e, rest::binary>>, _acc, orig, sl, key, obj_acc, cnt, stk)
+  defp parse_pos_int_obj(<<e, rest::binary>>, acc, orig, sl, key, obj_acc, cnt, stk)
        when e in [?e, ?E] do
-    {val, after_val, next_pos} = NumberParser.parse_int_exp(rest, orig, sl >>> 5, sl &&& 31, e)
-    parse_obj_rest_bin(after_val, orig, next_pos, [{key, val} | obj_acc], cnt + 1, stk)
+    n = ((sl >>> 5) + (sl &&& 31) + 1) <<< 7
+    num_exp_obj(rest, acc, orig, sl >>> 5, n, key, obj_acc, cnt, stk)
   end
 
   defp parse_pos_int_obj(<<?., d, rest::binary>>, acc, orig, sl, key, obj_acc, cnt, stk)
-       when d in ?0..?9 and acc <= 900_719_925_474_099 do
-    pf = ((sl >>> 5) + (sl &&& 31) + 2) <<< 5 ||| 1
-    parse_frac_obj(rest, acc * 10 + (d - ?0), orig, pf, key, obj_acc, cnt, stk)
-  end
-
-  defp parse_pos_int_obj(<<?., d, rest::binary>>, _acc, orig, sl, key, obj_acc, cnt, stk)
        when d in ?0..?9 do
-    {val, after_val, next_pos} = NumberParser.parse_frac(rest, orig, sl >>> 5, (sl &&& 31) + 2)
-    finish_obj_val_bin(after_val, orig, next_pos, [{key, val} | obj_acc], cnt + 1, stk)
+    len = (sl &&& 31) + 2
+    n = ((sl >>> 5) + len) <<< 12 ||| (len <<< 6 ||| 1)
+    num_frac7_obj(rest, acc * 10 + (d - ?0), orig, n, key, obj_acc, cnt, stk)
   end
 
   defp parse_pos_int_obj(rest, acc, orig, sl, key, obj_acc, cnt, stk),
     do: finish_obj_val(rest, orig, (sl >>> 5) + (sl &&& 31), [{key, acc} | obj_acc], cnt + 1, stk)
-
-  defp parse_frac_obj(<<d, rest::binary>>, acc, orig, pf, key, obj_acc, cnt, stk)
-       when d in ?0..?9 and acc <= 900_719_925_474_099 and (pf &&& 31) < 22,
-       do: parse_frac_obj(rest, acc * 10 + (d - ?0), orig, pf + 33, key, obj_acc, cnt, stk)
-
-  defp parse_frac_obj(<<d, rest::binary>>, _acc, orig, pf, key, obj_acc, cnt, stk)
-       when d in ?0..?9 do
-    {val, after_val, next_pos} = NumberParser.parse_frac_from(rest, orig, pf >>> 5)
-    finish_obj_val_bin(after_val, orig, next_pos, [{key, val} | obj_acc], cnt + 1, stk)
-  end
-
-  defp parse_frac_obj(<<e, rest::binary>>, _acc, orig, pf, key, obj_acc, cnt, stk)
-       when e in [?e, ?E] do
-    {val, after_val, next_pos} = NumberParser.parse_exp_from(rest, orig, pf >>> 5)
-    parse_obj_rest_bin(after_val, orig, next_pos, [{key, val} | obj_acc], cnt + 1, stk)
-  end
-
-  defp parse_frac_obj(rest, acc, orig, pf, key, obj_acc, cnt, stk) do
-    pos = pf >>> 5
-
-    val =
-      if acc <= 9_007_199_254_740_992 do
-        acc / elem(@pow10, pf &&& 31)
-      else
-        NumberParser.parse_float_from!(orig, pos)
-      end
-
-    finish_obj_val(rest, orig, pos, [{key, val} | obj_acc], cnt + 1, stk)
-  end
 
   # Arrays (small 1..4-element lists reverse inline; nested containers push [acc | stk])
   defp arr_start(<<?", rest::binary>>, orig, pos, stk),
@@ -720,26 +678,17 @@ defmodule ExJSON.Parser.Core do
   defp parse_arr_val(<<d, rest::binary>>, orig, pos, acc, stk) when d in ?1..?9,
     do: parse_pos_int_arr(rest, d - ?0, orig, pos, 1, acc, stk)
 
-  defp parse_arr_val(<<?0, e, rest::binary>>, orig, pos, acc, stk) when e in [?e, ?E] do
-    {val, after_val, next_pos} = NumberParser.parse_int_exp(rest, orig, pos, 1, e)
-    parse_arr_rest_bin(after_val, orig, next_pos, [val | acc], stk)
-  end
+  defp parse_arr_val(<<?0, e, rest::binary>>, orig, pos, acc, stk) when e in [?e, ?E],
+    do: num_exp_arr(rest, 0, orig, pos, (pos + 2) <<< 7, acc, stk)
 
   defp parse_arr_val(<<?0, ?., d, rest::binary>>, orig, pos, acc, stk) when d in ?0..?9,
-    do: parse_frac_arr(rest, d - ?0, 1, orig, pos, 3, acc, stk)
+    do: num_frac7_arr(rest, d - ?0, orig, (pos + 3) <<< 12 ||| 193, acc, stk)
 
   defp parse_arr_val(<<?0, rest::binary>>, orig, pos, acc, stk),
     do: finish_arr_val(rest, orig, pos + 1, [0 | acc], stk)
 
-  defp parse_arr_val(<<?-, ?0, rest::binary>>, orig, pos, acc, stk) do
-    {val, after_val, next_pos} = NumberParser.parse_neg_zero(rest, orig, pos)
-    finish_arr_val_bin(after_val, orig, next_pos, [val | acc], stk)
-  end
-
-  defp parse_arr_val(<<?-, d, rest::binary>>, orig, pos, acc, stk) when d in ?1..?9 do
-    {val, after_val, next_pos} = NumberParser.parse_neg_int(rest, d - ?0, orig, pos, 2)
-    finish_arr_val_bin(after_val, orig, next_pos, [val | acc], stk)
-  end
+  defp parse_arr_val(<<?-, d, rest::binary>>, orig, pos, acc, stk) when d in ?0..?9,
+    do: num_neg_arr(rest, d - ?0, orig, (pos + 2) <<< 12 ||| 160, acc, stk)
 
   defp parse_arr_val(<<?t, ?r, ?u, ?e, rest::binary>>, orig, pos, acc, stk),
     do: parse_arr_rest(rest, orig, pos + 4, [true | acc], stk)
@@ -856,9 +805,6 @@ defmodule ExJSON.Parser.Core do
   defp finish_arr_val_bin(<<rest::binary>>, orig, pos, acc, stk),
     do: finish_arr_val(rest, orig, pos, acc, stk)
 
-  defp parse_arr_rest_bin(<<rest::binary>>, orig, pos, acc, stk),
-    do: parse_arr_rest(rest, orig, pos, acc, stk)
-
   defp finish_arr_val(<<?,, ?{, rest::binary>>, orig, pos, acc, stk),
     do: obj_start(rest, orig, pos + 2, [acc | stk])
 
@@ -875,55 +821,22 @@ defmodule ExJSON.Parser.Core do
        when d in ?0..?9 and len < 18,
        do: parse_pos_int_arr(rest, acc * 10 + (d - ?0), orig, start, len + 1, arr_acc, stk)
 
-  defp parse_pos_int_arr(<<d, rest::binary>>, _acc, orig, start, len, arr_acc, stk)
+  defp parse_pos_int_arr(<<d, rest::binary>>, acc, orig, start, len, arr_acc, stk)
        when d in ?0..?9 do
-    {val, after_val, next_pos} = NumberParser.parse_big_int(rest, orig, start, len + 1)
-    finish_arr_val_bin(after_val, orig, next_pos, [val | arr_acc], stk)
+    n = (start + len + 1) <<< 12 ||| ((len + 1) <<< 6 ||| 1)
+    num_big_arr(rest, acc, d - ?0, orig, n, arr_acc, stk)
   end
 
-  defp parse_pos_int_arr(<<e, rest::binary>>, _acc, orig, start, len, arr_acc, stk)
-       when e in [?e, ?E] do
-    {val, after_val, next_pos} = NumberParser.parse_int_exp(rest, orig, start, len, e)
-    parse_arr_rest_bin(after_val, orig, next_pos, [val | arr_acc], stk)
-  end
+  defp parse_pos_int_arr(<<e, rest::binary>>, acc, orig, start, len, arr_acc, stk)
+       when e in [?e, ?E],
+       do: num_exp_arr(rest, acc, orig, start, (start + len + 1) <<< 7, arr_acc, stk)
 
   defp parse_pos_int_arr(<<?., d, rest::binary>>, acc, orig, start, len, arr_acc, stk)
-       when d in ?0..?9 and acc <= 900_719_925_474_099,
-       do: parse_frac_arr(rest, acc * 10 + (d - ?0), 1, orig, start, len + 2, arr_acc, stk)
-
-  defp parse_pos_int_arr(<<?., d, rest::binary>>, _acc, orig, start, len, arr_acc, stk)
        when d in ?0..?9 do
-    {val, after_val, next_pos} = NumberParser.parse_frac(rest, orig, start, len + 2)
-    finish_arr_val_bin(after_val, orig, next_pos, [val | arr_acc], stk)
+    n = (start + len + 2) <<< 12 ||| ((len + 2) <<< 6 ||| 1)
+    num_frac7_arr(rest, acc * 10 + (d - ?0), orig, n, arr_acc, stk)
   end
 
   defp parse_pos_int_arr(rest, acc, orig, start, len, arr_acc, stk),
     do: finish_arr_val(rest, orig, start + len, [acc | arr_acc], stk)
-
-  defp parse_frac_arr(<<d, rest::binary>>, acc, frac, orig, start, len, arr_acc, stk)
-       when d in ?0..?9 and acc <= 900_719_925_474_099 and frac < 22,
-       do: parse_frac_arr(rest, acc * 10 + (d - ?0), frac + 1, orig, start, len + 1, arr_acc, stk)
-
-  defp parse_frac_arr(<<d, rest::binary>>, _acc, _frac, orig, start, len, arr_acc, stk)
-       when d in ?0..?9 do
-    {val, after_val, next_pos} = NumberParser.parse_frac(rest, orig, start, len + 1)
-    finish_arr_val_bin(after_val, orig, next_pos, [val | arr_acc], stk)
-  end
-
-  defp parse_frac_arr(<<e, rest::binary>>, _acc, _frac, orig, start, len, arr_acc, stk)
-       when e in [?e, ?E] do
-    {val, after_val, next_pos} = NumberParser.parse_exp_sign(rest, orig, start, len + 1)
-    parse_arr_rest_bin(after_val, orig, next_pos, [val | arr_acc], stk)
-  end
-
-  defp parse_frac_arr(rest, acc, frac, orig, start, len, arr_acc, stk) do
-    val =
-      if acc <= 9_007_199_254_740_992 do
-        acc / elem(@pow10, frac)
-      else
-        NumberParser.parse_float!(binary_part(orig, start, len), start)
-      end
-
-    finish_arr_val(rest, orig, start + len, [val | arr_acc], stk)
-  end
 end

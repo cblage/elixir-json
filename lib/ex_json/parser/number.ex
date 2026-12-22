@@ -3,7 +3,15 @@ defmodule ExJSON.Parser.Number do
   Implements a JSON Number Parser for Bitstring values
   """
 
+  import Bitwise
+
   alias ExJSON.Parser
+
+  @pow5 List.to_tuple(for k <- 0..18, do: Integer.pow(5, k))
+  # Index k holds 2^-(51 + k), and index 32 + k holds the same factor with a minus sign.
+  @scale for(k <- 0..18, do: 1 / Integer.pow(2, k + 51))
+         |> then(&(&1 ++ List.duplicate(0.0, 13) ++ Enum.map(&1, fn s -> -s end)))
+         |> List.to_tuple()
 
   @doc """
   parses a valid JSON numerical value, returns its elixir numerical representation
@@ -182,30 +190,45 @@ defmodule ExJSON.Parser.Number do
     ArgumentError -> throw({:unexpected_token, raw_token, pos})
   end
 
+  # The value nearest to m / 10^k, where `k` is the low 5 bits of `sign_frac` and 32 is the sign.
+  # :erlang.binary_to_float/1 is much slower. This is a long division of m by 5^k, 17 bits at a
+  # time, so that no step needs a big integer. `q * 2^51` and `b` are exact in binary64, thus
+  # their sum is the only operation that rounds (the factor is a power of 2). A remainder sets
+  # the last bit of `b`, so that the sum is not a tie between two floats when the quotient is not.
   @doc false
-  def parse_frac_from(rest, orig, pos) do
-    start = find_num_start(orig, pos - 1)
-    parse_frac(rest, orig, start, pos - start + 1)
+  def long_decimal(m, sign_frac)
+      when m in 9_007_199_254_740_993..0x7FFFFFFFFFFFFFF and is_integer(sign_frac) do
+    d = elem(@pow5, sign_frac &&& 31)
+    scale = elem(@scale, sign_frac)
+    q = div(m, d)
+    r = rem(m, d) <<< 17
+    b2 = div(r, d)
+    r = rem(r, d) <<< 17
+    b1 = div(r, d)
+    r = rem(r, d) <<< 17
+    b0 = div(r, d)
+    r = rem(r, d)
+    b = (b2 <<< 17 ||| b1) <<< 17 ||| b0
+    b = if r == 0, do: b, else: b ||| 1
+    (q * 2_251_799_813_685_248.0 + b) * scale
   end
 
+  # The number between `start` and `pos` has an exponent. :erlang.binary_to_float/1 needs a point,
+  # so a mantissa without digits after the point (`frac` is 0) gets ".0".
   @doc false
-  def parse_exp_from(rest, orig, pos) do
-    start = find_num_start(orig, pos - 1)
-    parse_exp_sign(rest, orig, start, pos - start + 1)
+  def parse_exp_float!(orig, start, pos, 0) do
+    len = pos - start
+    token = binary_part(orig, start, len)
+    int_len = exp_index(token, len - 1)
+    exp = binary_part(token, int_len, len - int_len)
+    parse_float!(<<binary_part(token, 0, int_len)::binary, ".0", exp::binary>>, token, start)
   end
 
-  @doc false
-  def parse_float_from!(orig, pos) do
-    start = find_num_start(orig, pos - 1)
-    parse_float!(binary_part(orig, start, pos - start), start)
-  end
+  def parse_exp_float!(orig, start, pos, _frac),
+    do: parse_float!(binary_part(orig, start, pos - start), start)
 
-  defp find_num_start(orig, idx) when idx > 0 do
-    prev = :binary.at(orig, idx - 1)
-    if (prev >= ?0 and prev <= ?9) or prev == ?., do: find_num_start(orig, idx - 1), else: idx
-  end
-
-  defp find_num_start(_orig, idx), do: idx
+  defp exp_index(token, i) when i > 0,
+    do: if(:binary.at(token, i) in [?e, ?E], do: i, else: exp_index(token, i - 1))
 
   defp run_number(fun) do
     {val, rest, _pos} = fun.()

@@ -157,6 +157,168 @@ defmodule ExJSON.ParserEdgeCasesTest do
     end
   end
 
+  describe "numbers at the root, in arrays, in objects, and with decode/2 options" do
+    @digits "31415926535897932384626433832795028841971693993751"
+    @around_invalid_number [{"", "?"}, {"[", "]"}, {"{\"v\":", "}"}]
+
+    test "converts each count of digits before and after the point" do
+      for sign <- ["", "-"], int_len <- 1..40 do
+        assert_number(sign <> binary_part(@digits, 0, int_len))
+      end
+
+      ints = ["0", "7", "1234567", "57646075229", "57646075230", "57646075230342347"]
+
+      for sign <- ["", "-"],
+          int <- ints ++ ["576460752303423487", "576460752303423488", "9999999999999999999"],
+          frac_len <- 1..40 do
+        assert_number("#{sign}#{int}.#{binary_part(@digits, 0, frac_len)}")
+      end
+
+      for zeros <- 1..30, digits <- ["7", "123456789", "31415926535897932"] do
+        assert_number("-0.#{String.duplicate("0", zeros)}#{digits}")
+      end
+    end
+
+    test "rounds long decimals to the nearest float" do
+      # The last four need the remainder of the division to round correctly.
+      for sign <- ["", "-"],
+          text <- [
+            "65.613616999999977",
+            "0.30000000000000004",
+            "9.007199254740993",
+            "576460752303423.487",
+            "0.576460752303423487",
+            "0.012802428739765369",
+            "0.16094419221752089",
+            "2.6176725528804623",
+            "24.130027486334372"
+          ] do
+        assert_number(sign <> text)
+      end
+
+      Enum.reduce(1..2_000, :rand.seed_s(:exsss, {2, 53, 59}), fn i, rng ->
+        {mantissa, rng} = :rand.uniform_s(576_460_752_303_423_487, rng)
+        digits = String.pad_leading(Integer.to_string(mantissa), 19, "0")
+        {int, frac} = String.split_at(digits, rem(i, 18) + 1)
+        assert_number("#{String.to_integer(int)}.#{frac}")
+        rng
+      end)
+    end
+
+    test "applies each form of exponent" do
+      mantissas = [
+        "0",
+        "7",
+        "7.5",
+        "0.25",
+        "1234.5678901",
+        "9007199254740992",
+        "9007199254740993",
+        "0.30000000000000004",
+        "1234567890123456789",
+        "123456789012345678901234567890123456789",
+        "1234567890123456789.5",
+        "0.31415926535897932384626433"
+      ]
+
+      exponents = ["0", "00", "5", "21", "22", "23", "24", "0000000000000000000022", "100", "250"]
+
+      for sign <- ["", "-"],
+          mantissa <- mantissas,
+          e <- ["e", "E", "e+", "E+", "e-", "E-"],
+          exponent <- exponents do
+        assert_number(sign <> mantissa <> e <> exponent)
+      end
+
+      for text <- ["0e400", "-0.0e400", "7.5e-400", "-7e-99999999999999999999"],
+          do: assert_number(text)
+    end
+
+    test "reports the token and the position of an invalid number" do
+      # The valid start of the text, and the rest, which is the token of the error.
+      invalid = [
+        {"", "-"},
+        {"", "-x"},
+        {"-0", "1"},
+        {"0", "1"},
+        {"0", "."},
+        {"1", "."},
+        {"-1", ".x"},
+        {"1.5", ".3"},
+        {"1.5", ":1234567"},
+        {"1.5", "/1234567"},
+        {"1.5", <<0xB5, "1234567">>},
+        {"-1.5", "x"},
+        {"1.234567", "x"},
+        {"1.2345678", "x"},
+        {"0e", ""},
+        {"-0e", "+"},
+        {"1e", "-"},
+        {"-1E", "x"},
+        {"1.5e", ""},
+        {"1.5e", "+x"},
+        {"1e5", "e5"},
+        {"-7.5e+22", "x"},
+        {"0.25E-23", "x"},
+        {"-12345678901234567890", "."},
+        {"12345678901234567890e", ""},
+        {"12345678901234567890.5e", "-"},
+        {"0.31415926535897932384626433e", ""}
+      ]
+
+      for {start, rest} <- invalid, {open, close} <- @around_invalid_number do
+        json = open <> start <> rest <> close
+        assert_number_error(json, rest <> close, byte_size(open <> start))
+      end
+
+      for text <- ["1e400", "-1.5e400", "1.5e00000000000000000400", "12345678901234567890e300"],
+          {open, close} <- @around_invalid_number do
+        assert_number_error(open <> text <> close, text, byte_size(open))
+      end
+    end
+
+    # Arrays, objects, and decode/2 with options have their own number functions. The decoder
+    # reads seven bytes at a time after the point, so the bytes after the number are different.
+    # The strings and keys after the number are correct only if the position is correct.
+    defp assert_number(text) do
+      number = reference_number(text)
+
+      for {json, expected} <- [
+            {text, number},
+            {"#{text}\n       ", number},
+            {"[#{text}]", [number]},
+            {"[#{text},\"next\"]", [number, "next"]},
+            {"[#{text}        ,1234567]", [number, 1_234_567]},
+            {"{\"v\":#{text}}", %{"v" => number}},
+            {"{\"v\":#{text},\"next\":1234567}", %{"v" => number, "next" => 1_234_567}},
+            {"{\"v\":#{text}\n}", %{"v" => number}}
+          ],
+          opts <- [[], [keys: :copy]] do
+        assert {json, opts, float_bits(ExJSON.decode!(json, opts))} ==
+                 {json, opts, float_bits(expected)}
+      end
+    end
+
+    defp reference_number(text) do
+      if String.contains?(text, [".", "e", "E"]),
+        do: text |> String.replace(~r/^(-?\d+)([eE])/, "\\1.0\\2") |> :erlang.binary_to_float(),
+        else: String.to_integer(text)
+    end
+
+    # The bits of 0.0 and -0.0 are different.
+    defp float_bits(list) when is_list(list), do: Enum.map(list, &float_bits/1)
+    defp float_bits(map) when is_map(map), do: Map.new(map, fn {k, v} -> {k, float_bits(v)} end)
+    defp float_bits(float) when is_float(float), do: <<float::float>>
+    defp float_bits(other), do: other
+
+    defp assert_number_error(json, token, position) do
+      for opts <- [[], [keys: :copy]] do
+        assert ExJSON.decode(json, opts) == {:error, {:unexpected_token, token}}
+        assert %{position: ^position} = catch_error(ExJSON.decode!(json, opts))
+      end
+    end
+  end
+
   describe "direct parser module entry points" do
     test "handles non-binary bitstrings and trailing tokens in ExJSON.Parser" do
       assert {:error, {:unexpected_token, <<1::1>>}} = Parser.parse(<<1::1>>)

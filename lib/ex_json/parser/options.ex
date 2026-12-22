@@ -9,7 +9,6 @@ defmodule ExJSON.Parser.Options do
   alias ExJSON.Decoder.UnexpectedEndOfBufferError
   alias ExJSON.Decoder.UnexpectedTokenError
   alias ExJSON.OrderedObject
-  alias ExJSON.Parser.Number, as: NumberParser
   alias ExJSON.Parser.OptionsHelpers
   alias ExJSON.Parser.String, as: StringParser
 
@@ -21,9 +20,6 @@ defmodule ExJSON.Parser.Options do
   @seg_limit 0x8000000
   @seg_mask27 0x7FFFFFF
   @seg_esc_lit {"/", "\n", "\"", "\\", "\t", "\r", "\b", "\f", "//"}
-
-  @pow10 {1.0, 1.0e1, 1.0e2, 1.0e3, 1.0e4, 1.0e5, 1.0e6, 1.0e7, 1.0e8, 1.0e9, 1.0e10, 1.0e11,
-          1.0e12, 1.0e13, 1.0e14, 1.0e15, 1.0e16, 1.0e17, 1.0e18, 1.0e19, 1.0e20, 1.0e21, 1.0e22}
 
   @type config :: OptionsHelpers.config()
 
@@ -138,13 +134,15 @@ defmodule ExJSON.Parser.Options do
   # Match-context-reusing entry and tagless manual continuation stack.
   defp parse_root(<<r::binary>>, o, p, cfg), do: parse_val(r, o, p, [], cfg)
 
+  # The clause for objects comes before the clause for arrays. In the opposite order, each decimal
+  # in an object takes about 10 ns more.
   defp ret_val(r, val, _o, p, [], _cfg), do: {val, r, p}
 
-  defp ret_val(r, val, o, p, [a | st], cfg) when is_list(a),
-    do: arr_next(r, o, p, [val | a], st, cfg)
-
-  defp ret_val(r, val, o, p, [n, k, a | st], cfg),
+  defp ret_val(r, val, o, p, [n, k, a | st], cfg) when is_integer(n),
     do: obj_next(r, o, p, [{k, val} | a], n + 1, st, cfg)
+
+  defp ret_val(r, val, o, p, [a | st], cfg),
+    do: arr_next(r, o, p, [val | a], st, cfg)
 
   defp ret_val_bin(r, val, _o, p, [], _cfg), do: {val, r, p}
 
@@ -178,16 +176,9 @@ defmodule ExJSON.Parser.Options do
 
   defp parse_val(<<?0, r::binary>>, o, p, st, cfg), do: parse_zero(r, o, p, st, cfg)
 
-  defp parse_val(<<?-, ?0, r::binary>>, o, p, st, {_k, _c, _o, :native, _d} = cfg) do
-    {val, after_num, next_p} = NumberParser.parse_neg_zero(r, o, p)
-    ret_val_bin(after_num, val, o, next_p, st, cfg)
-  end
-
   defp parse_val(<<?-, d, r::binary>>, o, p, st, {_k, _c, _o, :native, _d} = cfg)
-       when d in ?1..?9 do
-    {val, after_num, next_p} = NumberParser.parse_neg_int(r, d - ?0, o, p, 2)
-    ret_val_bin(after_num, val, o, next_p, st, cfg)
-  end
+       when d in ?0..?9,
+       do: num_neg_val(r, d - ?0, o, (p + 2) <<< 12 ||| 160, st, cfg)
 
   defp parse_val(<<?-, ?0, r::binary>>, o, p, st, {_k, _c, _o, :decimals, _d} = cfg),
     do: parse_neg_dec_zero(r, o, p, st, cfg)
@@ -683,15 +674,15 @@ defmodule ExJSON.Parser.Options do
   end
 
   # Numbers (:native and :decimals with fast direct %Decimal{} construction)
+  def_number_path(:val, [st, cfg])
+
   defp parse_zero(<<e, r::binary>>, o, p, st, {_k, _c, _o, :native, _d} = cfg)
-       when e in [?e, ?E] do
-    {val, after_num, next_p} = NumberParser.parse_int_exp(r, o, p, 1, e)
-    ret_val_bin(after_num, val, o, next_p, st, cfg)
-  end
+       when e in [?e, ?E],
+       do: num_exp_val(r, 0, o, p, (p + 2) <<< 7, st, cfg)
 
   defp parse_zero(<<?., d, r::binary>>, o, p, st, {_k, _c, _o, :native, _d} = cfg)
        when d in ?0..?9,
-       do: parse_frac(r, d - ?0, 1, o, p, 3, st, cfg)
+       do: num_frac7_val(r, d - ?0, o, (p + 3) <<< 12 ||| 193, st, cfg)
 
   defp parse_zero(<<e, r::binary>>, o, p, st, {_k, _c, _o, :decimals, _d} = cfg)
        when e in [?e, ?E],
@@ -706,30 +697,24 @@ defmodule ExJSON.Parser.Options do
   defp parse_pos_int(<<d, r::binary>>, acc, l, o, s, st, cfg) when d in ?0..?9 and l < 18,
     do: parse_pos_int(r, acc * 10 + (d - ?0), l + 1, o, s, st, cfg)
 
-  defp parse_pos_int(<<d, r::binary>>, _acc, l, o, s, st, {_k, _c, _o, :native, _d} = cfg)
+  defp parse_pos_int(<<d, r::binary>>, acc, l, o, s, st, {_k, _c, _o, :native, _d} = cfg)
        when d in ?0..?9 do
-    {val, after_num, next_p} = NumberParser.parse_big_int(r, o, s, l + 1)
-    ret_val_bin(after_num, val, o, next_p, st, cfg)
+    n = (s + l + 1) <<< 12 ||| ((l + 1) <<< 6 ||| 1)
+    num_big_val(r, acc, d - ?0, o, n, st, cfg)
   end
 
   defp parse_pos_int(<<d, r::binary>>, _acc, l, o, s, st, {_k, _c, _o, :decimals, _d} = cfg)
        when d in ?0..?9,
        do: parse_dec_int(r, o, s, l + 1, st, cfg)
 
-  defp parse_pos_int(<<e, r::binary>>, _acc, l, o, s, st, {_k, _c, _o, :native, _d} = cfg)
-       when e in [?e, ?E] do
-    {val, after_num, next_p} = NumberParser.parse_int_exp(r, o, s, l, e)
-    ret_val_bin(after_num, val, o, next_p, st, cfg)
-  end
+  defp parse_pos_int(<<e, r::binary>>, acc, l, o, s, st, {_k, _c, _o, :native, _d} = cfg)
+       when e in [?e, ?E],
+       do: num_exp_val(r, acc, o, s, (s + l + 1) <<< 7, st, cfg)
 
   defp parse_pos_int(<<?., d, r::binary>>, acc, l, o, s, st, {_k, _c, _o, :native, _d} = cfg)
-       when d in ?0..?9 and acc <= 900_719_925_474_099,
-       do: parse_frac(r, acc * 10 + (d - ?0), 1, o, s, l + 2, st, cfg)
-
-  defp parse_pos_int(<<?., d, r::binary>>, _acc, l, o, s, st, {_k, _c, _o, :native, _d} = cfg)
        when d in ?0..?9 do
-    {val, after_num, next_p} = NumberParser.parse_frac(r, o, s, l + 2)
-    ret_val_bin(after_num, val, o, next_p, st, cfg)
+    n = (s + l + 2) <<< 12 ||| ((l + 2) <<< 6 ||| 1)
+    num_frac7_val(r, acc * 10 + (d - ?0), o, n, st, cfg)
   end
 
   defp parse_pos_int(<<e, r::binary>>, _acc, l, o, s, st, {_k, _c, _o, :decimals, _d} = cfg)
@@ -745,29 +730,6 @@ defmodule ExJSON.Parser.Options do
        do: parse_dec_frac(r, o, s, l + 2, st, cfg)
 
   defp parse_pos_int(r, acc, l, o, s, st, cfg), do: ret_val(r, acc, o, s + l, st, cfg)
-
-  defp parse_frac(<<d, r::binary>>, acc, frac, o, s, l, st, cfg)
-       when d in ?0..?9 and acc <= 900_719_925_474_099 and frac < 22,
-       do: parse_frac(r, acc * 10 + (d - ?0), frac + 1, o, s, l + 1, st, cfg)
-
-  defp parse_frac(<<d, r::binary>>, _acc, _frac, o, s, l, st, cfg) when d in ?0..?9 do
-    {val, after_num, next_p} = NumberParser.parse_frac(r, o, s, l + 1)
-    ret_val_bin(after_num, val, o, next_p, st, cfg)
-  end
-
-  defp parse_frac(<<e, r::binary>>, _acc, _frac, o, s, l, st, cfg) when e in [?e, ?E] do
-    {val, after_num, next_p} = NumberParser.parse_exp_sign(r, o, s, l + 1)
-    ret_val_bin(after_num, val, o, next_p, st, cfg)
-  end
-
-  defp parse_frac(r, acc, frac, o, s, l, st, cfg) do
-    val =
-      if acc <= 9_007_199_254_740_992,
-        do: acc / elem(@pow10, frac),
-        else: NumberParser.parse_float!(binary_part(o, s, l), s)
-
-    ret_val(r, val, o, s + l, st, cfg)
-  end
 
   # :decimals fast path (direct %Decimal{} for <= 18 digits without exponent)
   defp parse_neg_dec_zero(<<e, r::binary>>, o, s, st, cfg) when e in [?e, ?E],
