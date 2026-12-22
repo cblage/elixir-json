@@ -1,7 +1,7 @@
 defmodule ExJSON.MixProject do
   use Mix.Project
 
-  @version "2.0.1"
+  @version "2.0.2"
   @source_url "https://github.com/cblage/elixir-json"
 
   def project do

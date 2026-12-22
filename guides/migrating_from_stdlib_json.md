@@ -67,20 +67,21 @@ When a struct implements both protocols, `ExJSON.Encoder` takes precedence, so y
 
 ## Benchmark Comparison (`ExJSON` vs Stdlib `JSON`)
 
-Representative results from the 10-fixture Benchee suite (`BENCH_INPUTS=all BENCH_WARMUP=1 BENCH_TIME=2 BENCH_MEMORY_TIME=1`) on macOS, Apple M3 Max, Elixir 1.20.5, Erlang/OTP 29.2 JIT:
+Representative results from the 11-fixture Benchee suite (`BENCH_INPUTS=all BENCH_WARMUP=1 BENCH_TIME=2 BENCH_MEMORY_TIME=1`) on macOS, Apple M3 Max, Elixir 1.20.5, Erlang/OTP 29.2 JIT:
 
 | Workload | Input | ExJSON avg | Stdlib JSON avg | ExJSON mem | Stdlib JSON mem |
 | --- | --- | ---: | ---: | ---: | ---: |
-| `decode!/1` | Blockchain | 37.12 μs | 57.31 μs | 29.89 KB | 36.37 KB |
-| `decode!/1` | Giphy | 669.32 μs | 769.96 μs | 366.30 KB | 384.94 KB |
-| `decode!/1` | GovTrack | 17.43 ms | 23.35 ms | 6.74 MB | 7.68 MB |
-| `decode!/1` | Pokedex | 210.43 μs | 303.42 μs | 229.03 KB | 280.73 KB |
-| `decode!/1` | UTF-8 escaped | 83.74 μs | 131.43 μs | 52.19 KB | 0.56 KB |
-| `encode!/1` | Blockchain | 24.19 μs | 34.81 μs | 46.41 KB | 81.04 KB |
-| `encode!/1` | Giphy | 278.01 μs | 447.07 μs | 459.07 KB | 852.73 KB |
-| `encode!/1` | GovTrack | 18.19 ms | 20.69 ms | 11.89 MB | 18.68 MB |
-| `encode!/1` | Pokedex | 206.73 μs | 335.72 μs | 358.69 KB | 649.82 KB |
-| `encode_to_iodata!/1` | Pokedex | 105.74 μs | 193.00 μs | 358.60 KB | 649.73 KB |
-| `encode_to_iodata!/1` | JSON Generator | 146.91 μs | 290.15 μs | 417.05 KB | 769.60 KB |
+| `decode!/1` | Blockchain | 36.75 μs | 56.20 μs | 27.74 KB | 36.37 KB |
+| `decode!/1` | Canada | 9.63 ms | 18.14 ms | 7.65 MB | 9.79 MB |
+| `decode!/1` | Giphy | 473.17 μs | 768.70 μs | 534.04 KB | 384.94 KB |
+| `decode!/1` | GovTrack | 15.66 ms | 23.62 ms | 6.96 MB | 7.68 MB |
+| `decode!/1` | Pokedex | 183.81 μs | 294.01 μs | 222.35 KB | 280.73 KB |
+| `decode!/1` | UTF-8 escaped | 53.97 μs | 128.07 μs | 45.35 KB | 0.56 KB |
+| `encode!/1` | Blockchain | 23.26 μs | 34.45 μs | 46.41 KB | 81.04 KB |
+| `encode!/1` | Giphy | 274.42 μs | 443.17 μs | 459.07 KB | 852.73 KB |
+| `encode!/1` | GovTrack | 14.32 ms | 21.31 ms | 12.06 MB | 18.68 MB |
+| `encode!/1` | Pokedex | 202.23 μs | 325.18 μs | 357.54 KB | 649.82 KB |
+| `encode_to_iodata!/1` | Pokedex | 99.91 μs | 200.00 μs | 357.48 KB | 649.73 KB |
+| `encode_to_iodata!/1` | JSON Generator | 139.31 μs | 288.73 μs | 417.05 KB | 769.60 KB |
 
-See [README.md](../README.md#benchmarks) for all 10 inputs across `decode!/1`, `encode!/1`, and `encode_to_iodata!/1`, and [Migrating from Jason](migrating_from_jason.md) if your codebase also uses `Jason`.
+See [README.md](../README.md#benchmarks) for all 11 inputs across `decode!/1`, `encode!/1`, and `encode_to_iodata!/1`, and [Migrating from Jason](migrating_from_jason.md) if your codebase also uses `Jason`.

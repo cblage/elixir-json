@@ -9,7 +9,6 @@ defmodule ExJSON.Parser do
   alias ExJSON.Decoder.UnexpectedTokenError
   alias ExJSON.Parser.Core, as: CoreParser
   alias ExJSON.Parser.Number, as: NumberParser
-  alias ExJSON.Parser.String, as: StringParser
 
   # Borrow-free 56-bit (7-byte) SWAR constants fit inside a 60-bit BEAM fixnum.
   @low7 0x7F7F7F7F7F7F7F
@@ -218,14 +217,11 @@ defmodule ExJSON.Parser do
        when c >= 0x20 and c < 0x80 and c != ?" and c != ?\\,
        do: scan_str_ret_tail(rest, orig, start, len + 1)
 
-  defp scan_str_ret_tail(<<c, _::binary>> = bin, orig, start, len) when c >= 0x80,
-    do: StringParser.scan_utf8(bin, orig, start, len)
+  defp scan_str_ret_tail(<<c, _::binary>> = bin, orig, start, len) when c >= 0x80 or c == ?\\,
+    do: CoreParser.parse_str(bin, orig, start, len)
 
   defp scan_str_ret_tail(<<?", rest::binary>>, orig, start, len),
     do: {binary_part(orig, start, len), rest, start + len + 1}
-
-  defp scan_str_ret_tail(<<?\\, rest::binary>>, orig, start, len),
-    do: StringParser.scan_escaped(rest, orig, start, len)
 
   defp scan_str_ret_tail(<<>>, _orig, _start, _len), do: throw(:unexpected_end_of_buffer)
   defp scan_str_ret_tail(other, _orig, _start, _len), do: throw({:unexpected_token, other})

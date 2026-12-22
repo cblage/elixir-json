@@ -3,25 +3,13 @@ defmodule ExJSON.Encoder.Options do
   @dialyzer :no_improper_lists
 
   import Bitwise
+  import ExJSON.Encoder.Words
 
   alias ExJSON.Encoder.Helpers
   alias ExJSON.Encoder.Iodata
   alias ExJSON.Encoder.Pretty
   alias ExJSON.Formatter
 
-  @html_check_key {__MODULE__, :html_check_pattern}
-  @html_check_patterns Enum.map(
-                         [?", ?\\, ?/, ?<] ++ Enum.to_list(0..31) ++ Enum.to_list(128..255),
-                         &<<&1>>
-                       )
-
-  @low7 0x7F7F7F7F7F7F7F
-  @high7 0x80808080808080
-  @add60_7 0x60606060606060
-  @quot7 0x22222222222222
-  @bslh7 0x5C5C5C5C5C5C5C
-  @slsh7 0x2F2F2F2F2F2F2F
-  @lt7 0x3C3C3C3C3C3C3C
   @m_pad {0x20202020202020, 0x20202020202000, 0x20202020200000, 0x20202020000000,
           0x20202000000000, 0x20200000000000, 0x20000000000000, 0}
 
@@ -29,7 +17,6 @@ defmodule ExJSON.Encoder.Options do
   @small_kv_ints_c List.to_tuple(for i <- 0..255, do: "\":#{i},\"")
   @small_kv_ints_end List.to_tuple(for i <- 0..255, do: "\":#{i}}")
   @small_arr_ints List.to_tuple(for i <- 0..255, do: ",#{i}")
-  @hex_ch {?0, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?A, ?B, ?C, ?D, ?E, ?F}
 
   @spec encode(term(), keyword()) :: {:ok, binary()} | {:error, term()}
   def encode(term, opts) do
@@ -79,7 +66,6 @@ defmodule ExJSON.Encoder.Options do
     case parse_opts_loop(opts, :json, :naive, false, false) do
       {:json, :naive, false} -> :default
       {:json, :naive, pretty} -> {:json, :naive, pretty, Helpers.check_pattern()}
-      {:html_safe, maps, pretty} -> {:html_safe, maps, pretty, html_check_pattern()}
       {escape, maps, pretty} -> {escape, maps, pretty, Helpers.check_pattern()}
     end
   end
@@ -154,18 +140,6 @@ defmodule ExJSON.Encoder.Options do
     raise ArgumentError,
           "invalid :escape option: #{inspect(other)} " <>
             "(expected :json, :html_safe, :javascript_safe, or :unicode_safe)"
-  end
-
-  defp html_check_pattern do
-    case :persistent_term.get(@html_check_key, :undefined) do
-      :undefined ->
-        pat = :binary.compile_pattern(@html_check_patterns)
-        :persistent_term.put(@html_check_key, pat)
-        pat
-
-      pat ->
-        pat
-    end
   end
 
   defp do_encode_parsed(term, :default), do: Helpers.encode_iodata_default(term)
@@ -690,271 +664,20 @@ defmodule ExJSON.Encoder.Options do
   defp keyword_list?([]), do: true
   defp keyword_list?(_), do: false
 
-  # Fast SWAR/pattern-checked string escaping per mode with strict UTF-8 validation.
-  defp escape_inner(bin, :json, cc) do
-    sz = byte_size(bin)
+  defp escape_inner(bin, :json, cc), do: Helpers.escape_inner_json(bin, cc)
 
-    if sz <= 7 do
-      w = :binary.decode_unsigned(bin) ||| elem(@m_pad, sz)
+  # A string of up to 7 bytes is tested as one number, without a match context.
+  for {mode, st} <- [html_safe: :html, javascript_safe: :js, unicode_safe: :unicode] do
+    defp escape_inner(bin, unquote(mode), _cc) do
+      sz = byte_size(bin)
 
-      if ((w |||
-             bnot(w + @add60_7) |||
-             bnot(bxor(w, @quot7) + @low7) |||
-             bnot(bxor(w, @bslh7) + @low7)) &&& @high7) == 0 do
-        bin
-      else
-        Helpers.escape_inner_json(bin, cc)
-      end
-    else
-      case :binary.match(bin, cc) do
-        :nomatch -> bin
-        _ -> Helpers.escape_inner_json(bin, cc)
-      end
+      if sz <= 7 and unquote(:"#{st}_clean7?")(:binary.decode_unsigned(bin) ||| elem(@m_pad, sz)),
+        do: bin,
+        else: unquote(:"#{st}_text")(bin, bin)
     end
   end
 
-  defp escape_inner(bin, :html_safe, cc) do
-    sz = byte_size(bin)
-
-    if sz <= 7 do
-      w = :binary.decode_unsigned(bin) ||| elem(@m_pad, sz)
-
-      if ((w |||
-             bnot(w + @add60_7) |||
-             bnot(bxor(w, @quot7) + @low7) |||
-             bnot(bxor(w, @bslh7) + @low7) |||
-             bnot(bxor(w, @slsh7) + @low7) |||
-             bnot(bxor(w, @lt7) + @low7)) &&& @high7) == 0 do
-        bin
-      else
-        escape_html(bin, bin, 0, 0)
-      end
-    else
-      case :binary.match(bin, cc) do
-        :nomatch -> bin
-        {pos, _} -> escape_html_at(bin, pos)
-      end
-    end
-  end
-
-  defp escape_inner(bin, :javascript_safe, cc) do
-    sz = byte_size(bin)
-
-    if sz <= 7 do
-      w = :binary.decode_unsigned(bin) ||| elem(@m_pad, sz)
-
-      if ((w |||
-             bnot(w + @add60_7) |||
-             bnot(bxor(w, @quot7) + @low7) |||
-             bnot(bxor(w, @bslh7) + @low7)) &&& @high7) == 0 do
-        bin
-      else
-        escape_js(bin, bin, 0, 0)
-      end
-    else
-      case :binary.match(bin, cc) do
-        :nomatch -> bin
-        {pos, _} -> escape_js_at(bin, pos)
-      end
-    end
-  end
-
-  defp escape_inner(bin, :unicode_safe, cc) do
-    sz = byte_size(bin)
-
-    if sz <= 7 do
-      w = :binary.decode_unsigned(bin) ||| elem(@m_pad, sz)
-
-      if ((w |||
-             bnot(w + @add60_7) |||
-             bnot(bxor(w, @quot7) + @low7) |||
-             bnot(bxor(w, @bslh7) + @low7)) &&& @high7) == 0 do
-        bin
-      else
-        escape_unicode(bin, bin, 0, 0)
-      end
-    else
-      case :binary.match(bin, cc) do
-        :nomatch -> bin
-        {pos, _} -> escape_unicode_at(bin, pos)
-      end
-    end
-  end
-
-  defp escape_html_at(orig, pos) do
-    <<_::binary-size(^pos), rest::binary>> = orig
-    escape_html_hit(rest, orig, 0, pos)
-  end
-
-  defp escape_js_at(orig, pos) do
-    <<_::binary-size(^pos), rest::binary>> = orig
-    escape_js_hit(rest, orig, 0, pos)
-  end
-
-  defp escape_unicode_at(orig, pos) do
-    <<_::binary-size(^pos), rest::binary>> = orig
-    escape_unicode_hit(rest, orig, 0, pos)
-  end
-
-  defp escape_html(<<w::56, rest::binary>>, orig, s, l)
-       when ((w |||
-                bnot(w + @add60_7) |||
-                bnot(bxor(w, @quot7) + @low7) |||
-                bnot(bxor(w, @bslh7) + @low7) |||
-                bnot(bxor(w, @slsh7) + @low7) |||
-                bnot(bxor(w, @lt7) + @low7)) &&& @high7) == 0 do
-    escape_html(rest, orig, s, l + 7)
-  end
-
-  defp escape_html(<<c, rest::binary>>, orig, s, l)
-       when c >= 0x20 and c < 0x80 and c != ?" and c != ?\\ and c != ?/ and c != ?<,
-       do: escape_html(rest, orig, s, l + 1)
-
-  defp escape_html(bin, orig, s, l), do: escape_html_hit(bin, orig, s, l)
-
-  defp escape_html_hit(<<"//", rest::binary>>, orig, s, l),
-    do: emit_esc(orig, s, l, "\\/\\/", escape_html(rest, orig, s + l + 2, 0))
-
-  defp escape_html_hit(<<?/, rest::binary>>, orig, s, l),
-    do: emit_esc(orig, s, l, "\\/", escape_html(rest, orig, s + l + 1, 0))
-
-  defp escape_html_hit(<<c, rest::binary>>, orig, s, l) when c < 0x80 do
-    esc = escape_html_ascii(c)
-    emit_esc(orig, s, l, esc, escape_html(rest, orig, s + l + 1, 0))
-  end
-
-  defp escape_html_hit(<<0x2028::utf8, rest::binary>>, orig, s, l),
-    do: emit_esc(orig, s, l, "\\u2028", escape_html(rest, orig, s + l + 3, 0))
-
-  defp escape_html_hit(<<0x2029::utf8, rest::binary>>, orig, s, l),
-    do: emit_esc(orig, s, l, "\\u2029", escape_html(rest, orig, s + l + 3, 0))
-
-  defp escape_html_hit(<<cp::utf8, rest::binary>>, orig, s, l),
-    do: escape_html(rest, orig, s, l + utf8_len(cp))
-
-  defp escape_html_hit(<<>>, orig, 0, _l), do: orig
-  defp escape_html_hit(<<>>, _orig, _s, 0), do: []
-  defp escape_html_hit(<<>>, orig, s, l), do: binary_part(orig, s, l)
-  defp escape_html_hit(_, _orig, _s, _l), do: throw({:ex_json_encode_error, :invalid_utf8})
-
-  defp escape_js(<<w::56, rest::binary>>, orig, s, l)
-       when ((w |||
-                bnot(w + @add60_7) |||
-                bnot(bxor(w, @quot7) + @low7) |||
-                bnot(bxor(w, @bslh7) + @low7)) &&& @high7) == 0 do
-    escape_js(rest, orig, s, l + 7)
-  end
-
-  defp escape_js(<<c, rest::binary>>, orig, s, l)
-       when c >= 0x20 and c < 0x80 and c != ?" and c != ?\\,
-       do: escape_js(rest, orig, s, l + 1)
-
-  defp escape_js(bin, orig, s, l), do: escape_js_hit(bin, orig, s, l)
-
-  defp escape_js_hit(<<c, rest::binary>>, orig, s, l) when c < 0x80 do
-    esc = escape_json_ascii(c)
-    emit_esc(orig, s, l, esc, escape_js(rest, orig, s + l + 1, 0))
-  end
-
-  defp escape_js_hit(<<0x2028::utf8, rest::binary>>, orig, s, l),
-    do: emit_esc(orig, s, l, "\\u2028", escape_js(rest, orig, s + l + 3, 0))
-
-  defp escape_js_hit(<<0x2029::utf8, rest::binary>>, orig, s, l),
-    do: emit_esc(orig, s, l, "\\u2029", escape_js(rest, orig, s + l + 3, 0))
-
-  defp escape_js_hit(<<cp::utf8, rest::binary>>, orig, s, l),
-    do: escape_js(rest, orig, s, l + utf8_len(cp))
-
-  defp escape_js_hit(<<>>, orig, 0, _l), do: orig
-  defp escape_js_hit(<<>>, _orig, _s, 0), do: []
-  defp escape_js_hit(<<>>, orig, s, l), do: binary_part(orig, s, l)
-  defp escape_js_hit(_, _orig, _s, _l), do: throw({:ex_json_encode_error, :invalid_utf8})
-
-  defp escape_unicode(<<w::56, rest::binary>>, orig, s, l)
-       when ((w |||
-                bnot(w + @add60_7) |||
-                bnot(bxor(w, @quot7) + @low7) |||
-                bnot(bxor(w, @bslh7) + @low7)) &&& @high7) == 0 do
-    escape_unicode(rest, orig, s, l + 7)
-  end
-
-  defp escape_unicode(<<c, rest::binary>>, orig, s, l)
-       when c >= 0x20 and c < 0x80 and c != ?" and c != ?\\,
-       do: escape_unicode(rest, orig, s, l + 1)
-
-  defp escape_unicode(bin, orig, s, l), do: escape_unicode_hit(bin, orig, s, l)
-
-  defp escape_unicode_hit(<<c1::utf8, c2::utf8, c3::utf8, c4::utf8, rest::binary>>, orig, s, l)
-       when c1 >= 0x80 and c1 <= 0xFFFF and c2 >= 0x80 and c2 <= 0xFFFF and c3 >= 0x80 and
-              c3 <= 0xFFFF and c4 >= 0x80 and c4 <= 0xFFFF do
-    esc =
-      <<?\\, ?u, elem(@hex_ch, c1 >>> 12), elem(@hex_ch, c1 >>> 8 &&& 15),
-        elem(@hex_ch, c1 >>> 4 &&& 15), elem(@hex_ch, c1 &&& 15), ?\\, ?u,
-        elem(@hex_ch, c2 >>> 12), elem(@hex_ch, c2 >>> 8 &&& 15), elem(@hex_ch, c2 >>> 4 &&& 15),
-        elem(@hex_ch, c2 &&& 15), ?\\, ?u, elem(@hex_ch, c3 >>> 12),
-        elem(@hex_ch, c3 >>> 8 &&& 15), elem(@hex_ch, c3 >>> 4 &&& 15), elem(@hex_ch, c3 &&& 15),
-        ?\\, ?u, elem(@hex_ch, c4 >>> 12), elem(@hex_ch, c4 >>> 8 &&& 15),
-        elem(@hex_ch, c4 >>> 4 &&& 15), elem(@hex_ch, c4 &&& 15)>>
-
-    adv = utf8_len(c1) + utf8_len(c2) + utf8_len(c3) + utf8_len(c4)
-    emit_esc(orig, s, l, esc, escape_unicode_hit(rest, orig, s + l + adv, 0))
-  end
-
-  defp escape_unicode_hit(<<cp::utf8, rest::binary>>, orig, s, l) when cp >= 0x80 do
-    esc = encode_unicode_escape(cp)
-    emit_esc(orig, s, l, esc, escape_unicode_hit(rest, orig, s + l + utf8_len(cp), 0))
-  end
-
-  defp escape_unicode_hit(<<c, rest::binary>>, orig, s, l)
-       when c >= 0x20 and c < 0x80 and c != ?" and c != ?\\,
-       do: escape_unicode(rest, orig, s, l + 1)
-
-  defp escape_unicode_hit(<<c, rest::binary>>, orig, s, l) when c < 0x80 do
-    esc = escape_json_ascii(c)
-    emit_esc(orig, s, l, esc, escape_unicode(rest, orig, s + l + 1, 0))
-  end
-
-  defp escape_unicode_hit(<<>>, orig, 0, _l), do: orig
-  defp escape_unicode_hit(<<>>, _orig, _s, 0), do: []
-  defp escape_unicode_hit(<<>>, orig, s, l), do: binary_part(orig, s, l)
-  defp escape_unicode_hit(_, _orig, _s, _l), do: throw({:ex_json_encode_error, :invalid_utf8})
-
-  defp emit_esc(_orig, _s, 0, esc, tail), do: [esc | tail]
-  defp emit_esc(orig, s, l, esc, tail), do: [binary_part(orig, s, l), esc | tail]
-
-  defp utf8_len(cp) when cp <= 0x7FF, do: 2
-  defp utf8_len(cp) when cp <= 0xFFFF, do: 3
-  defp utf8_len(_cp), do: 4
-
-  defp encode_unicode_escape(cp) when cp <= 0xFFFF do
-    <<?\\, ?u, elem(@hex_ch, cp >>> 12), elem(@hex_ch, cp >>> 8 &&& 15),
-      elem(@hex_ch, cp >>> 4 &&& 15), elem(@hex_ch, cp &&& 15)>>
-  end
-
-  defp encode_unicode_escape(cp) do
-    adj = cp - 0x10000
-    hi = 0xD800 ||| adj >>> 10
-    lo = 0xDC00 ||| (adj &&& 0x3FF)
-
-    <<?\\, ?u, ?D, elem(@hex_ch, hi >>> 8 &&& 15), elem(@hex_ch, hi >>> 4 &&& 15),
-      elem(@hex_ch, hi &&& 15), ?\\, ?u, ?D, elem(@hex_ch, lo >>> 8 &&& 15),
-      elem(@hex_ch, lo >>> 4 &&& 15), elem(@hex_ch, lo &&& 15)>>
-  end
-
-  defp escape_html_ascii(?/), do: "\\/"
-  defp escape_html_ascii(?<), do: "\\u003C"
-  defp escape_html_ascii(c), do: escape_json_ascii(c)
-
-  defp escape_json_ascii(?"), do: "\\\""
-  defp escape_json_ascii(?\\), do: "\\\\"
-  defp escape_json_ascii(?\b), do: "\\b"
-  defp escape_json_ascii(?\f), do: "\\f"
-  defp escape_json_ascii(?\n), do: "\\n"
-  defp escape_json_ascii(?\r), do: "\\r"
-  defp escape_json_ascii(?\t), do: "\\t"
-
-  for c <- 0x00..0x1F, c not in [?\b, ?\f, ?\n, ?\r, ?\t] do
-    hex = "\\u" <> String.pad_leading(Integer.to_string(c, 16), 4, "0")
-    defp escape_json_ascii(unquote(c)), do: unquote(hex)
-  end
+  def_escape(:html, special: [?/, ?<], lines: true)
+  def_escape(:js, lines: true)
+  def_escape(:unicode, ascii: true)
 end

@@ -157,6 +157,168 @@ defmodule ExJSON.ParserEdgeCasesTest do
     end
   end
 
+  describe "numbers at the root, in arrays, in objects, and with decode/2 options" do
+    @digits "31415926535897932384626433832795028841971693993751"
+    @around_invalid_number [{"", "?"}, {"[", "]"}, {"{\"v\":", "}"}]
+
+    test "converts each count of digits before and after the point" do
+      for sign <- ["", "-"], int_len <- 1..40 do
+        assert_number(sign <> binary_part(@digits, 0, int_len))
+      end
+
+      ints = ["0", "7", "1234567", "57646075229", "57646075230", "57646075230342347"]
+
+      for sign <- ["", "-"],
+          int <- ints ++ ["576460752303423487", "576460752303423488", "9999999999999999999"],
+          frac_len <- 1..40 do
+        assert_number("#{sign}#{int}.#{binary_part(@digits, 0, frac_len)}")
+      end
+
+      for zeros <- 1..30, digits <- ["7", "123456789", "31415926535897932"] do
+        assert_number("-0.#{String.duplicate("0", zeros)}#{digits}")
+      end
+    end
+
+    test "rounds long decimals to the nearest float" do
+      # The last four need the remainder of the division to round correctly.
+      for sign <- ["", "-"],
+          text <- [
+            "65.613616999999977",
+            "0.30000000000000004",
+            "9.007199254740993",
+            "576460752303423.487",
+            "0.576460752303423487",
+            "0.012802428739765369",
+            "0.16094419221752089",
+            "2.6176725528804623",
+            "24.130027486334372"
+          ] do
+        assert_number(sign <> text)
+      end
+
+      Enum.reduce(1..2_000, :rand.seed_s(:exsss, {2, 53, 59}), fn i, rng ->
+        {mantissa, rng} = :rand.uniform_s(576_460_752_303_423_487, rng)
+        digits = String.pad_leading(Integer.to_string(mantissa), 19, "0")
+        {int, frac} = String.split_at(digits, rem(i, 18) + 1)
+        assert_number("#{String.to_integer(int)}.#{frac}")
+        rng
+      end)
+    end
+
+    test "applies each form of exponent" do
+      mantissas = [
+        "0",
+        "7",
+        "7.5",
+        "0.25",
+        "1234.5678901",
+        "9007199254740992",
+        "9007199254740993",
+        "0.30000000000000004",
+        "1234567890123456789",
+        "123456789012345678901234567890123456789",
+        "1234567890123456789.5",
+        "0.31415926535897932384626433"
+      ]
+
+      exponents = ["0", "00", "5", "21", "22", "23", "24", "0000000000000000000022", "100", "250"]
+
+      for sign <- ["", "-"],
+          mantissa <- mantissas,
+          e <- ["e", "E", "e+", "E+", "e-", "E-"],
+          exponent <- exponents do
+        assert_number(sign <> mantissa <> e <> exponent)
+      end
+
+      for text <- ["0e400", "-0.0e400", "7.5e-400", "-7e-99999999999999999999"],
+          do: assert_number(text)
+    end
+
+    test "reports the token and the position of an invalid number" do
+      # The valid start of the text, and the rest, which is the token of the error.
+      invalid = [
+        {"", "-"},
+        {"", "-x"},
+        {"-0", "1"},
+        {"0", "1"},
+        {"0", "."},
+        {"1", "."},
+        {"-1", ".x"},
+        {"1.5", ".3"},
+        {"1.5", ":1234567"},
+        {"1.5", "/1234567"},
+        {"1.5", <<0xB5, "1234567">>},
+        {"-1.5", "x"},
+        {"1.234567", "x"},
+        {"1.2345678", "x"},
+        {"0e", ""},
+        {"-0e", "+"},
+        {"1e", "-"},
+        {"-1E", "x"},
+        {"1.5e", ""},
+        {"1.5e", "+x"},
+        {"1e5", "e5"},
+        {"-7.5e+22", "x"},
+        {"0.25E-23", "x"},
+        {"-12345678901234567890", "."},
+        {"12345678901234567890e", ""},
+        {"12345678901234567890.5e", "-"},
+        {"0.31415926535897932384626433e", ""}
+      ]
+
+      for {start, rest} <- invalid, {open, close} <- @around_invalid_number do
+        json = open <> start <> rest <> close
+        assert_number_error(json, rest <> close, byte_size(open <> start))
+      end
+
+      for text <- ["1e400", "-1.5e400", "1.5e00000000000000000400", "12345678901234567890e300"],
+          {open, close} <- @around_invalid_number do
+        assert_number_error(open <> text <> close, text, byte_size(open))
+      end
+    end
+
+    # Arrays, objects, and decode/2 with options have their own number functions. The decoder
+    # reads seven bytes at a time after the point, so the bytes after the number are different.
+    # The strings and keys after the number are correct only if the position is correct.
+    defp assert_number(text) do
+      number = reference_number(text)
+
+      for {json, expected} <- [
+            {text, number},
+            {"#{text}\n       ", number},
+            {"[#{text}]", [number]},
+            {"[#{text},\"next\"]", [number, "next"]},
+            {"[#{text}        ,1234567]", [number, 1_234_567]},
+            {"{\"v\":#{text}}", %{"v" => number}},
+            {"{\"v\":#{text},\"next\":1234567}", %{"v" => number, "next" => 1_234_567}},
+            {"{\"v\":#{text}\n}", %{"v" => number}}
+          ],
+          opts <- [[], [keys: :copy]] do
+        assert {json, opts, float_bits(ExJSON.decode!(json, opts))} ==
+                 {json, opts, float_bits(expected)}
+      end
+    end
+
+    defp reference_number(text) do
+      if String.contains?(text, [".", "e", "E"]),
+        do: text |> String.replace(~r/^(-?\d+)([eE])/, "\\1.0\\2") |> :erlang.binary_to_float(),
+        else: String.to_integer(text)
+    end
+
+    # The bits of 0.0 and -0.0 are different.
+    defp float_bits(list) when is_list(list), do: Enum.map(list, &float_bits/1)
+    defp float_bits(map) when is_map(map), do: Map.new(map, fn {k, v} -> {k, float_bits(v)} end)
+    defp float_bits(float) when is_float(float), do: <<float::float>>
+    defp float_bits(other), do: other
+
+    defp assert_number_error(json, token, position) do
+      for opts <- [[], [keys: :copy]] do
+        assert ExJSON.decode(json, opts) == {:error, {:unexpected_token, token}}
+        assert %{position: ^position} = catch_error(ExJSON.decode!(json, opts))
+      end
+    end
+  end
+
   describe "direct parser module entry points" do
     test "handles non-binary bitstrings and trailing tokens in ExJSON.Parser" do
       assert {:error, {:unexpected_token, <<1::1>>}} = Parser.parse(<<1::1>>)
@@ -304,6 +466,141 @@ defmodule ExJSON.ParserEdgeCasesTest do
                  ExJSON.decode(<<"{\"k\":\"", bad::binary, "\"}">>)
 
         assert {:error, {:unexpected_token, _}} = ExJSON.decode(<<"[\"", bad::binary, "\"]">>)
+      end
+    end
+
+    # Each part of a string: its text in the document, and its text in the value.
+    @string_parts [
+      {"a", "a"},
+      {"\\n", "\n"},
+      {"\\\"", "\""},
+      {"\\u0041", "A"},
+      {"\\u00e9", "é"},
+      {"\\u007f\\u0080", "\u007F\u0080"},
+      {"\\u4f60", "你"},
+      {"\\u07ff\\u0800", "\u07FF\u0800"},
+      {"\\ud83d\\ude00", "😀"},
+      {"é", "é"},
+      {"你", "你"},
+      {"😀", "😀"}
+    ]
+
+    test "decodes each escape and each character at each place of short and long strings" do
+      for {raw, value} <- @string_parts, before <- 0..130, rest <- [0, 3, 60, 130] do
+        {left, right} = {plain(before), plain(rest)}
+        assert_string(left <> raw <> right, left <> value <> right)
+      end
+
+      for {raw1, value1} <- @string_parts,
+          {raw2, value2} <- @string_parts,
+          {raw3, value3} <- @string_parts,
+          start <- [0, 5, 45] do
+        assert_string(
+          plain(start) <> raw1 <> raw2 <> raw3,
+          plain(start) <> value1 <> value2 <> value3
+        )
+      end
+    end
+
+    test "decodes many parts with gaps of each size between them" do
+      # The decoder changes its method after 40 and 56 bytes, 8 escapes, and 112 bytes.
+      for gap <- [0, 1, 6, 7, 8, 13, 27, 39, 40, 41, 55, 56, 57, 111, 112, 113],
+          count <- 1..18,
+          {raw, value} <- @string_parts do
+        assert_string(
+          String.duplicate(plain(gap) <> raw, count) <> "end",
+          String.duplicate(plain(gap) <> value, count) <> "end"
+        )
+      end
+
+      for long <- [41, 57], short <- [0, 2, 20], {raw, value} <- @string_parts do
+        assert_string(
+          String.duplicate(plain(long) <> raw <> plain(short) <> raw, 9),
+          String.duplicate(plain(long) <> value <> plain(short) <> value, 9)
+        )
+      end
+    end
+
+    test "decodes text that mixes characters of one to four bytes" do
+      chars = ["a", " ", "é", "ế", "한", "\u2028", "😀"]
+
+      for a <- chars, b <- chars, c <- chars, d <- chars, start <- [0, 3, 45] do
+        text = plain(start) <> String.duplicate(a <> b <> c <> d, 5)
+        assert_string(text, text)
+      end
+    end
+
+    test "reports the position of a bad byte or a bad escape at each place of a string" do
+      # The bad text, and the index of the byte that the error names.
+      bad_parts = [
+        {<<0x1F>>, 0},
+        {<<0x80>>, 0},
+        {<<0xC1, 0xBF>>, 0},
+        {<<0xC3>>, 0},
+        {<<0xE0, 0x9F, 0xBF>>, 0},
+        {<<0xE2, 0x80>>, 0},
+        {<<0xED, 0xA0, 0x80>>, 0},
+        {<<0xF0, 0x8F, 0xBF, 0xBF>>, 0},
+        {<<0xF4, 0x90, 0x80, 0x80>>, 0},
+        {"\\q", 0},
+        {"\\u12g4", 4},
+        {"\\ud83dx", 6},
+        {"\\ud83d\\u0041", 6},
+        {"\\ud83d\\ud83d", 6},
+        {"\\ude00", 2}
+      ]
+
+      for {bad, index} <- bad_parts,
+          {raw, _value} <- [{"", ""} | @string_parts],
+          gap <- [0, 1, 5, 6, 7, 20, 45, 60, 113],
+          rest <- ["", "abc", "éabcdefg", "你好abcd"],
+          {open, close} <- [{"\"", "\""}, {"[\"", "\"]"}, {"{\"k\":\"", "\"}"}, {"{\"", "\":1}"}] do
+        start = open <> raw <> plain(gap)
+        json = start <> bad <> rest <> close
+        position = byte_size(start) + index
+        token = binary_part(json, position, byte_size(json) - position)
+
+        for opts <- [[], [keys: :copy]] do
+          assert ExJSON.decode(json, opts) == {:error, {:unexpected_token, token}}
+          assert %{position: ^position} = catch_error(ExJSON.decode!(json, opts))
+        end
+      end
+    end
+
+    test "finds an error after many escapes in a time that grows with the size" do
+      # If the time grows with the square of the size, this test does not end in its time limit.
+      raw = String.duplicate("\\u00e9\\ud83d\\ude00", 300_000)
+
+      assert ExJSON.decode("[\"" <> raw <> "\\q\"]") == {:error, {:unexpected_token, "\\q\"]"}}
+      assert ExJSON.decode("[\"" <> raw) == {:error, :unexpected_end_of_buffer}
+    end
+
+    test "reports the end of the document inside of a string" do
+      for gap <- [0, 5, 45, 60], open <- ["\"", "[\"", "{\"k\":\"", "{\""] do
+        raw = Enum.map_join(@string_parts, fn {raw, _value} -> raw <> plain(gap) end)
+
+        for size <- 0..byte_size(raw) do
+          json = open <> binary_part(raw, 0, size)
+          assert ExJSON.decode(json) == {:error, :unexpected_end_of_buffer}
+          assert ExJSON.decode(json, keys: :copy) == {:error, :unexpected_end_of_buffer}
+        end
+      end
+    end
+
+    # `size` bytes of plain text
+    defp plain(size), do: binary_part(String.duplicate("The quick brown fox. ", 7), 0, size)
+
+    # Each form of string has its own functions: at the root, in arrays, as value, and as key.
+    defp assert_string(raw, value) do
+      for {json, expected} <- [
+            {"\"#{raw}\"", value},
+            {"[\"#{raw}\"]", [value]},
+            {"[\"#{raw}\" , \"#{raw}\",1]", [value, value, 1]},
+            {"{\"k\":\"#{raw}\"}", %{"k" => value}},
+            {"{\"#{raw}\":\"#{raw}\",\"next\":1}", %{value => value, "next" => 1}}
+          ],
+          opts <- [[], [keys: :copy]] do
+        assert {json, opts, ExJSON.decode!(json, opts)} == {json, opts, expected}
       end
     end
   end

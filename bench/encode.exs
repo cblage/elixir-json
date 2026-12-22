@@ -2,6 +2,7 @@ all_inputs = [
   {"UTF-8 unescaped", "utf-8-unescaped"},
   {"UTF-8 escaped", "utf-8-escaped"},
   {"Blockchain", "blockchain"},
+  {"Canada", "canada"},
   {"GitHub", "github"},
   {"Pokedex", "pokedex"},
   {"JSON Generator", "json-generator"},

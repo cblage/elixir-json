@@ -16,7 +16,7 @@ defmodule ExJSON do
   alias ExJSON.Parser
   alias ExJSON.Parser.Options, as: DecodeOptions
 
-  @vsn "2.0.1"
+  @vsn "2.0.2"
 
   @type escape_opt ::
           :json | :html_safe | :javascript_safe | :javascript | :unicode_safe | :unicode

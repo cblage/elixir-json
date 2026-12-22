@@ -86,19 +86,20 @@ When a struct implements both `ExJSON.Encoder` and `JSON.Encoder`, `ExJSON.Encod
 
 ## Benchmark Comparison (`ExJSON` vs `Jason`)
 
-Representative results from the 10-fixture Benchee suite (`BENCH_INPUTS=all BENCH_WARMUP=1 BENCH_TIME=2 BENCH_MEMORY_TIME=1`) and `bench/options.exs` on macOS, Apple M3 Max, Elixir 1.20.5, Erlang/OTP 29.2 JIT:
+Representative results from the 11-fixture Benchee suite (`BENCH_INPUTS=all BENCH_WARMUP=1 BENCH_TIME=2 BENCH_MEMORY_TIME=1`) and `bench/options.exs` on macOS, Apple M3 Max, Elixir 1.20.5, Erlang/OTP 29.2 JIT:
 
 | Workload | Input | ExJSON | Jason | ExJSON mem | Jason mem |
 | --- | --- | ---: | ---: | ---: | ---: |
-| `decode!/1` (avg) | Blockchain | 37.12 μs | 76.96 μs | 29.89 KB | 51.63 KB |
-| `decode!/1` (avg) | Giphy | 669.32 μs | 1,023.36 μs | 366.30 KB | 690.55 KB |
-| `decode!/1` (avg) | GovTrack | 17.43 ms | 29.04 ms | 6.74 MB | 11.69 MB |
-| `decode!/1` (avg) | Pokedex | 210.43 μs | 420.96 μs | 229.03 KB | 390.03 KB |
-| `encode!/1` (avg) | GovTrack | 18.19 ms | 39.25 ms | 11.89 MB | 18.90 MB |
-| `encode!/1` (avg) | Pokedex | 206.73 μs | 532.16 μs | 358.69 KB | 659.05 KB |
-| `encode_to_iodata!/1` (avg) | Pokedex | 105.74 μs | 364.64 μs | 358.60 KB | 658.96 KB |
-| `Formatter.pretty_print` (median) | Pokedex | 555 μs | 3,626 μs | — | — |
-| `encode!` `pretty: true` (median) | Pokedex | 256 μs | 5,405 μs | — | — |
-| `encode!` `maps: :strict` (median) | Pokedex | 258 μs | 972 μs | — | — |
+| `decode!/1` (avg) | Blockchain | 36.75 μs | 77.93 μs | 27.74 KB | 51.63 KB |
+| `decode!/1` (avg) | Canada | 9.63 ms | 26.63 ms | 7.65 MB | 11.04 MB |
+| `decode!/1` (avg) | Giphy | 473.17 μs | 1,005.30 μs | 534.04 KB | 690.55 KB |
+| `decode!/1` (avg) | GovTrack | 15.66 ms | 30.39 ms | 6.96 MB | 11.69 MB |
+| `decode!/1` (avg) | Pokedex | 183.81 μs | 424.35 μs | 222.35 KB | 390.03 KB |
+| `encode!/1` (avg) | GovTrack | 14.32 ms | 32.11 ms | 12.06 MB | 18.90 MB |
+| `encode!/1` (avg) | Pokedex | 202.23 μs | 550.53 μs | 357.54 KB | 659.05 KB |
+| `encode_to_iodata!/1` (avg) | Pokedex | 99.91 μs | 385.33 μs | 357.48 KB | 658.96 KB |
+| `Formatter.pretty_print` (median) | Pokedex | 549 μs | 3,836 μs | — | — |
+| `encode!` `pretty: true` (median) | Pokedex | 247 μs | 5,555 μs | — | — |
+| `encode!` `maps: :strict` (median) | Pokedex | 219 μs | 996 μs | — | — |
 
-See [README.md](../README.md#benchmarks) for the full 10-input and 16-workload tables, and [Migrating from Elixir Stdlib JSON](migrating_from_stdlib_json.md) if you are migrating from Elixir 1.18+ `JSON`.
+See [README.md](../README.md#benchmarks) for the full 11-input and 16-workload tables, and [Migrating from Elixir Stdlib JSON](migrating_from_stdlib_json.md) if you are migrating from Elixir 1.18+ `JSON`.
