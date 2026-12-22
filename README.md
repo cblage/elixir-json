@@ -150,7 +150,7 @@ See the [Migrating from Jason](guides/migrating_from_jason.md) guide for protoco
 | `JSON.decode/1`, `decode!/1` | `ExJSON.decode/1,2`, `decode!/1,2` | Adds `:keys`, `:strings`, `:objects`, `:floats`, `:duplicate_keys`, and `:max_depth` |
 | `JSON.decode/3` | `ExJSON.decode/2` or `ExJSON.Stream.decode/2` | Declarative decode options and lazy chunked / NDJSON streaming |
 | `JSON.encode!/1,2` | `ExJSON.encode/1,2`, `encode!/1,2` | Adds non-bang `encode/1,2` plus `:escape`, `:maps`, `:pretty`, and `:sort_keys` |
-| `JSON.encode_to_iodata!/1,2` | `ExJSON.encode_to_iodata/1,2`, `!` | Adds non-bang variant and cuts structured encode memory by 33% to 46% (but not for lists of floats) |
+| `JSON.encode_to_iodata!/1,2` | `ExJSON.encode_to_iodata/1,2`, `!` | Adds non-bang variant and cuts structured encode memory by 35% to 46% (by 2% for long texts with many line breaks, and not for lists of floats) |
 | `@derive JSON.Encoder` / `defimpl JSON.Encoder` | Works as-is on Elixir 1.18+, or `@derive ExJSON.Encoder` | Existing `JSON.Encoder` structs bridge automatically; migrate hot structs incrementally |
 
 See the [Migrating from Elixir Stdlib JSON](guides/migrating_from_stdlib_json.md) guide for interop, error-shape, duplicate-key, and benchmark details.
