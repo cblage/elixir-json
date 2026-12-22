@@ -2,6 +2,20 @@
 
 All notable changes to `json` (`ExJSON`) are documented in this file.
 
+## 2.0.2
+
+### Performance
+
+- Sped up `decode!/1` by 3.5x over 2.0.1, with 72% less memory, on `Canada`, a new benchmark input with 111,080 decimals.
+  2.0.1 needed twice as long as stdlib `JSON` for this input, and 2.0.2 is 1.76x faster than stdlib `JSON`.
+- Negative numbers, decimals with 17 or more digits, numbers with an exponent, and integers with 19 to 35 digits now decode 2x to 10x faster than in 2.0.1, also with `decode/2` options (`floats: :decimals` is unchanged).
+  The decoder reads them in the same loop as all other values, and converts most of these decimals without `:erlang.binary_to_float/1`.
+- Decimals with one or two digits after the point take about 5% longer in arrays than in 2.0.1.
+
+### Documentation
+
+- Added the `Canada` input to `bench/decode.exs` and `bench/encode.exs`, and updated the benchmark tables.
+
 ## 2.0.1
 
 ### Performance

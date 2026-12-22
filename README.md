@@ -6,7 +6,7 @@
 [![Downloads](https://img.shields.io/hexpm/dt/json.svg?style=flat-square)](https://hex.pm/packages/json)
 
 `ExJSON` (Hex package `:json`) is a pure Elixir JSON encoder and decoder compliant with RFC 8259, ECMA-404, and the 318-file `nst/JSONTestSuite` parsing corpus.
-It supports Elixir 1.15+ (OTP 26 through 29), works as a drop-in `:json_library` for Phoenix and Ecto, and beats both Elixir's built-in `JSON` module and `Jason` on decode speed, encode speed, and structured encode memory.
+It supports Elixir 1.15+ (OTP 26 through 29), works as a drop-in `:json_library` for Phoenix and Ecto, and beats both Elixir's built-in `JSON` module and `Jason` on decode speed, encode speed, and structured encode memory in the [benchmarks](#benchmarks) below (lists of floats encode with equal memory, and to iodata at equal speed).
 
 ## Installation
 
@@ -150,45 +150,48 @@ See the [Migrating from Jason](guides/migrating_from_jason.md) guide for protoco
 | `JSON.decode/1`, `decode!/1` | `ExJSON.decode/1,2`, `decode!/1,2` | Adds `:keys`, `:strings`, `:objects`, `:floats`, `:duplicate_keys`, and `:max_depth` |
 | `JSON.decode/3` | `ExJSON.decode/2` or `ExJSON.Stream.decode/2` | Declarative decode options and lazy chunked / NDJSON streaming |
 | `JSON.encode!/1,2` | `ExJSON.encode/1,2`, `encode!/1,2` | Adds non-bang `encode/1,2` plus `:escape`, `:maps`, `:pretty`, and `:sort_keys` |
-| `JSON.encode_to_iodata!/1,2` | `ExJSON.encode_to_iodata/1,2`, `!` | Adds non-bang variant and cuts structured encode memory by 33% to 46% |
+| `JSON.encode_to_iodata!/1,2` | `ExJSON.encode_to_iodata/1,2`, `!` | Adds non-bang variant and cuts structured encode memory by 33% to 46% (but not for lists of floats) |
 | `@derive JSON.Encoder` / `defimpl JSON.Encoder` | Works as-is on Elixir 1.18+, or `@derive ExJSON.Encoder` | Existing `JSON.Encoder` structs bridge automatically; migrate hot structs incrementally |
 
 See the [Migrating from Elixir Stdlib JSON](guides/migrating_from_stdlib_json.md) guide for interop, error-shape, duplicate-key, and benchmark details.
 
 ## Benchmarks
 
-Measured with Benchee (`BENCH_INPUTS=all BENCH_WARMUP=1 BENCH_TIME=2 BENCH_MEMORY_TIME=1`) on macOS, Apple M3 Max (16 cores, 48 GB RAM), Elixir 1.20.5, Erlang/OTP 29.2 JIT, comparing `ExJSON` 2.0.1, Elixir stdlib `JSON`, and `Jason` 1.4.5.
+Measured with Benchee (`BENCH_INPUTS=all BENCH_WARMUP=1 BENCH_TIME=2 BENCH_MEMORY_TIME=1`) on macOS, Apple M3 Max (16 cores, 48 GB RAM), Elixir 1.20.5, Erlang/OTP 29.2 JIT, comparing `ExJSON` 2.0.2, Elixir stdlib `JSON`, and `Jason` 1.4.5.
 `GovTrack` times depend on garbage collection and vary more between runs than the other inputs.
+`Canada` contains almost only floats, and all three libraries call the same Erlang function to encode a float, so they encode it with the same memory, and to iodata in almost the same time.
 
 ### Decode (`decode!/1`)
 
 | Input | ExJSON avg | Stdlib JSON avg | Jason avg | ExJSON mem | Stdlib JSON mem | Jason mem |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Blockchain | 37.12 μs | 57.31 μs | 76.96 μs | 29.89 KB | 36.37 KB | 51.63 KB |
-| Giphy | 669.32 μs | 769.96 μs | 1,023.36 μs | 366.30 KB | 384.94 KB | 690.55 KB |
-| GitHub | 120.53 μs | 170.68 μs | 237.25 μs | 65.14 KB | 81.33 KB | 122.80 KB |
-| GovTrack | 17.43 ms | 23.35 ms | 29.04 ms | 6.74 MB | 7.68 MB | 11.69 MB |
-| Issue 90 | 4.85 ms | 5.71 ms | 16.40 ms | 350.88 KB | 43.02 KB | 1,084.34 KB |
-| JSON Generator | 412.22 μs | 500.97 μs | 705.08 μs | 272.12 KB | 330.24 KB | 481.37 KB |
-| JSON Generator (Pretty) | 521.60 μs | 638.82 μs | 824.50 μs | 272.13 KB | 330.24 KB | 481.39 KB |
-| Pokedex | 210.43 μs | 303.42 μs | 420.96 μs | 229.03 KB | 280.73 KB | 390.03 KB |
-| UTF-8 escaped | 83.74 μs | 131.43 μs | 210.13 μs | 52.19 KB | 0.56 KB | 283.81 KB |
-| UTF-8 unescaped | 22.87 μs | 45.44 μs | 75.62 μs | 3.34 KB | 0.56 KB | 6.88 KB |
+| Blockchain | 36.58 μs | 56.69 μs | 78.27 μs | 27.74 KB | 36.37 KB | 51.63 KB |
+| Canada | 10.13 ms | 17.80 ms | 26.03 ms | 7.65 MB | 9.79 MB | 11.04 MB |
+| Giphy | 639.86 μs | 770.87 μs | 1,010.12 μs | 365.29 KB | 384.94 KB | 690.55 KB |
+| GitHub | 117.24 μs | 173.93 μs | 249.39 μs | 64.01 KB | 81.33 KB | 122.80 KB |
+| GovTrack | 16.89 ms | 25.22 ms | 31.26 ms | 6.73 MB | 7.68 MB | 11.69 MB |
+| Issue 90 | 5.14 ms | 6.03 ms | 16.51 ms | 349.95 KB | 43.02 KB | 1,084.34 KB |
+| JSON Generator | 360.62 μs | 571.48 μs | 697.48 μs | 264.27 KB | 330.24 KB | 481.37 KB |
+| JSON Generator (Pretty) | 438.79 μs | 650.81 μs | 856.22 μs | 264.27 KB | 330.24 KB | 481.39 KB |
+| Pokedex | 181.12 μs | 297.01 μs | 427.65 μs | 223.23 KB | 280.73 KB | 390.03 KB |
+| UTF-8 escaped | 79.21 μs | 125.67 μs | 218.83 μs | 52.19 KB | 0.56 KB | 283.81 KB |
+| UTF-8 unescaped | 21.88 μs | 44.72 μs | 75.45 μs | 3.34 KB | 0.56 KB | 6.88 KB |
 
 ### Encode (`encode!/1`)
 
 | Input | ExJSON avg | Stdlib JSON avg | Jason avg | ExJSON mem | Stdlib JSON mem | Jason mem |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Blockchain | 24.19 μs | 34.81 μs | 61.63 μs | 46.41 KB | 81.04 KB | 78.97 KB |
-| Giphy | 278.01 μs | 447.07 μs | 779.27 μs | 459.07 KB | 852.73 KB | 861.60 KB |
-| GitHub | 74.00 μs | 106.55 μs | 190.03 μs | 143.17 KB | 219.89 KB | 221.23 KB |
-| GovTrack | 18.19 ms | 20.69 ms | 39.25 ms | 11.89 MB | 18.68 MB | 18.90 MB |
-| Issue 90 | 3.04 ms | 5.20 ms | 15.35 ms | 560.05 KB | 834.67 KB | 833.05 KB |
-| JSON Generator | 269.64 μs | 444.80 μs | 514.36 μs | 417.13 KB | 769.69 KB | 778.26 KB |
-| JSON Generator (Pretty) | 266.74 μs | 462.40 μs | 514.34 μs | 417.13 KB | 769.69 KB | 778.26 KB |
-| Pokedex | 206.73 μs | 335.72 μs | 532.16 μs | 358.69 KB | 649.82 KB | 659.05 KB |
-| UTF-8 escaped | 21.98 μs | 50.70 μs | 75.67 μs | 6.92 KB | 6.87 KB | 6.93 KB |
-| UTF-8 unescaped | 20.91 μs | 47.36 μs | 73.21 μs | 5.34 KB | 6.02 KB | 6.09 KB |
+| Blockchain | 24.13 μs | 34.06 μs | 61.02 μs | 46.41 KB | 81.04 KB | 78.97 KB |
+| Canada | 10.33 ms | 12.52 ms | 12.61 ms | 9.22 MB | 9.22 MB | 9.22 MB |
+| Giphy | 274.27 μs | 433.14 μs | 722.35 μs | 459.07 KB | 852.73 KB | 861.60 KB |
+| GitHub | 72.77 μs | 100.63 μs | 187.18 μs | 143.17 KB | 219.89 KB | 221.23 KB |
+| GovTrack | 13.06 ms | 20.57 ms | 33.46 ms | 11.89 MB | 18.68 MB | 18.90 MB |
+| Issue 90 | 3.00 ms | 5.20 ms | 15.12 ms | 560.05 KB | 834.67 KB | 833.05 KB |
+| JSON Generator | 264.71 μs | 444.00 μs | 511.01 μs | 417.13 KB | 769.69 KB | 778.26 KB |
+| JSON Generator (Pretty) | 266.50 μs | 455.20 μs | 510.40 μs | 417.13 KB | 769.69 KB | 778.26 KB |
+| Pokedex | 205.57 μs | 332.15 μs | 532.97 μs | 358.69 KB | 649.82 KB | 659.05 KB |
+| UTF-8 escaped | 21.69 μs | 48.89 μs | 74.17 μs | 6.92 KB | 6.87 KB | 6.93 KB |
+| UTF-8 unescaped | 19.93 μs | 46.86 μs | 73.08 μs | 5.34 KB | 6.02 KB | 6.09 KB |
 
 ### Encode to Iodata (`encode_to_iodata!/1`)
 
@@ -196,16 +199,17 @@ Measured with `BENCH_INPUTS=all BENCH_IODATA=1 BENCH_WARMUP=1 BENCH_TIME=2 BENCH
 
 | Input | ExJSON avg | Stdlib JSON avg | Jason avg | ExJSON mem | Stdlib JSON mem | Jason mem |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Blockchain | 14.14 μs | 21.23 μs | 44.21 μs | 46.34 KB | 80.98 KB | 78.91 KB |
-| Giphy | 153.77 μs | 284.00 μs | 483.02 μs | 458.98 KB | 852.65 KB | 861.52 KB |
-| GitHub | 42.43 μs | 60.05 μs | 138.79 μs | 143.11 KB | 219.83 KB | 221.14 KB |
-| GovTrack | 10.06 ms | 17.20 ms | 24.51 ms | 11.89 MB | 18.68 MB | 18.90 MB |
-| Issue 90 | 2.57 ms | 4.64 ms | 14.62 ms | 559.97 KB | 834.59 KB | 832.97 KB |
-| JSON Generator | 146.91 μs | 290.15 μs | 346.40 μs | 417.05 KB | 769.60 KB | 778.17 KB |
-| JSON Generator (Pretty) | 146.22 μs | 288.08 μs | 347.26 μs | 417.05 KB | 769.60 KB | 778.17 KB |
-| Pokedex | 105.74 μs | 193.00 μs | 364.64 μs | 358.60 KB | 649.73 KB | 658.96 KB |
-| UTF-8 escaped | 18.86 μs | 44.19 μs | 71.70 μs | 6.86 KB | 6.80 KB | 6.87 KB |
-| UTF-8 unescaped | 16.80 μs | 43.06 μs | 70.09 μs | 5.28 KB | 5.96 KB | 6.02 KB |
+| Blockchain | 14.29 μs | 21.27 μs | 44.47 μs | 46.34 KB | 80.98 KB | 78.91 KB |
+| Canada | 7.70 ms | 7.84 ms | 8.02 ms | 9.22 MB | 9.22 MB | 9.22 MB |
+| Giphy | 151.72 μs | 288.78 μs | 493.47 μs | 458.98 KB | 852.65 KB | 861.52 KB |
+| GitHub | 43.71 μs | 59.34 μs | 135.72 μs | 143.11 KB | 219.83 KB | 221.14 KB |
+| GovTrack | 11.52 ms | 17.55 ms | 23.48 ms | 11.89 MB | 18.68 MB | 18.90 MB |
+| Issue 90 | 2.59 ms | 4.69 ms | 14.40 ms | 559.97 KB | 834.59 KB | 832.97 KB |
+| JSON Generator | 150.08 μs | 284.81 μs | 337.93 μs | 417.05 KB | 769.60 KB | 778.17 KB |
+| JSON Generator (Pretty) | 147.13 μs | 283.31 μs | 342.02 μs | 417.05 KB | 769.60 KB | 778.17 KB |
+| Pokedex | 116.87 μs | 190.58 μs | 365.75 μs | 358.60 KB | 649.73 KB | 658.96 KB |
+| UTF-8 escaped | 19.45 μs | 45.50 μs | 71.27 μs | 6.86 KB | 6.80 KB | 6.87 KB |
+| UTF-8 unescaped | 16.87 μs | 44.15 μs | 68.73 μs | 5.28 KB | 5.96 KB | 6.02 KB |
 
 ### Options, Structs, and Formatter (`ExJSON` vs `Jason`)
 
@@ -213,22 +217,22 @@ Measured with `mix run bench/options.exs` (interleaved GC-normalized medians, `w
 
 | Workload | ExJSON median | Jason median | Speedup |
 | --- | ---: | ---: | ---: |
-| `encode!` `pretty: true` (`Pokedex`) | 256 μs | 5,405 μs | 21.12x |
-| `Formatter.minimize` (`JSON Generator Pretty`) | 811 μs | 6,619 μs | 8.16x |
-| `Formatter.pretty_print` (`Pokedex`) | 555 μs | 3,626 μs | 6.53x |
-| `encode!` `maps: :strict` (`Pokedex`) | 258 μs | 972 μs | 3.76x |
-| `encode!` `escape: :javascript_safe` (`Giphy`) | 367 μs | 734 μs | 2.00x |
-| `decode!` `objects: :ordered_objects` (`Pokedex`) | 199 μs | 370 μs | 1.86x |
-| `decode!` `floats: :decimals` (`Pokedex`) | 249 μs | 422 μs | 1.70x |
-| `encode!` `OrderedObject` `maps: :strict` (x500) | 585 μs | 987 μs | 1.69x |
-| `decode!` `keys: :atoms!` (`Pokedex`) | 297 μs | 425 μs | 1.43x |
-| `encode!` `OrderedObject` (x500) | 478 μs | 670 μs | 1.40x |
-| `encode!` `escape: :html_safe` (`Giphy`) | 732 μs | 1,007 μs | 1.38x |
-| `encode!` maps with `DateTime` + `Decimal` (x500) | 516 μs | 666 μs | 1.29x |
-| `encode!` `Helpers.json_map_take` (x500) | 407 μs | 495 μs | 1.22x |
-| `encode!` `escape: :unicode_safe` (`UTF-8`) | 171 μs | 199 μs | 1.16x |
-| `decode!` `strings: :copy` (`Giphy`) | 991 μs | 1,062 μs | 1.07x |
-| `decode!` `keys: :atoms!` (`Giphy`) | 866 μs | 911 μs | 1.05x |
+| `encode!` `pretty: true` (`Pokedex`) | 267 μs | 5,271 μs | 19.74x |
+| `Formatter.minimize` (`JSON Generator Pretty`) | 812 μs | 6,689 μs | 8.24x |
+| `Formatter.pretty_print` (`Pokedex`) | 553 μs | 3,828 μs | 6.92x |
+| `encode!` `maps: :strict` (`Pokedex`) | 255 μs | 981 μs | 3.85x |
+| `encode!` `escape: :javascript_safe` (`Giphy`) | 374 μs | 732 μs | 1.96x |
+| `decode!` `objects: :ordered_objects` (`Pokedex`) | 195 μs | 362 μs | 1.85x |
+| `decode!` `floats: :decimals` (`Pokedex`) | 240 μs | 407 μs | 1.69x |
+| `encode!` `OrderedObject` `maps: :strict` (x500) | 585 μs | 984 μs | 1.68x |
+| `decode!` `keys: :atoms!` (`Pokedex`) | 294 μs | 427 μs | 1.45x |
+| `encode!` `OrderedObject` (x500) | 472 μs | 666 μs | 1.41x |
+| `encode!` `escape: :html_safe` (`Giphy`) | 738 μs | 1,003 μs | 1.36x |
+| `encode!` maps with `DateTime` + `Decimal` (x500) | 514 μs | 661 μs | 1.29x |
+| `encode!` `Helpers.json_map_take` (x500) | 405 μs | 506 μs | 1.25x |
+| `encode!` `escape: :unicode_safe` (`UTF-8`) | 171 μs | 196 μs | 1.14x |
+| `decode!` `keys: :atoms!` (`Giphy`) | 858 μs | 897 μs | 1.05x |
+| `decode!` `strings: :copy` (`Giphy`) | 1,010 μs | 1,031 μs | 1.02x |
 
 ### Streaming (`ExJSON.Stream`)
 
@@ -236,13 +240,13 @@ Measured with `mix run bench/streaming.exs` (GC-normalized medians, `warmup=3`, 
 
 | Workload | Median | Throughput |
 | --- | ---: | ---: |
-| `Stream.decode!` `pokedex.json` (55 KB, 4 KiB chunks) | 0.38 ms | 142.6 MB/s |
-| `Stream.encode_to_iodata!` NDJSON (5,000 rows, 451 KB) | 1.40 ms | 315.3 MB/s |
-| `Stream.encode!` NDJSON (5,000 rows, 451 KB) | 2.80 ms | 157.4 MB/s |
-| `Stream.encode!` `sort_keys: true` NDJSON (5,000 rows) | 3.30 ms | 133.6 MB/s |
+| `Stream.decode!` `pokedex.json` (55 KB, 4 KiB chunks) | 0.40 ms | 137.2 MB/s |
+| `Stream.encode_to_iodata!` NDJSON (5,000 rows, 451 KB) | 1.32 ms | 332.9 MB/s |
+| `Stream.encode!` NDJSON (5,000 rows, 451 KB) | 2.40 ms | 183.7 MB/s |
+| `Stream.encode!` `sort_keys: true` NDJSON (5,000 rows) | 3.44 ms | 128.0 MB/s |
 | `Stream.decode!` 64 KiB chunks (5,000 rows, 451 KB) | 4.59 ms | 96.0 MB/s |
-| `Stream.decode!` 64 KiB chunks (`max_buffer_size: 4096`) | 4.68 ms | 94.1 MB/s |
-| `Stream.decode_many!` NDJSON (5,000 rows, 451 KB) | 5.40 ms | 81.6 MB/s |
+| `Stream.decode!` 64 KiB chunks (`max_buffer_size: 4096`) | 4.47 ms | 98.6 MB/s |
+| `Stream.decode_many!` NDJSON (5,000 rows, 451 KB) | 5.60 ms | 78.6 MB/s |
 
 Reproduce these benchmarks locally:
 
