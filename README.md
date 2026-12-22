@@ -47,6 +47,13 @@ Configure Phoenix, Plug, or Postgrex to use `ExJSON`:
 ```elixir
 # config/config.exs
 config :phoenix, :json_library, ExJSON
+config :postgrex, :json_library, ExJSON
+```
+
+If you use Postgrex, recompile it after updating `:json_library` because Postgrex reads that setting at compile time:
+
+```bash
+mix deps.clean postgrex --build
 ```
 
 Use `@derive ExJSON.Encoder` on structs and Ecto schemas to exclude `:__struct__` and private fields while pre-encoding static keys at compile time:

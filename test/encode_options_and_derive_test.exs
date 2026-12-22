@@ -60,9 +60,7 @@ defmodule ExJSON.EncodeOptionsAndDeriveTest do
           assert ExJSON.encode!(%{"d" => [dur]}) == ~s({"d":[#{expected}]})
           assert ExJSON.encode!(%{"d" => [dur]}, escape: :html_safe) == ~s({"d":[#{expected}]})
 
-          if Code.ensure_loaded?(JSON) and function_exported?(JSON, :encode!, 1) do
-            assert ExJSON.encode!(dur) == JSON.encode!(dur)
-          end
+          assert_stdlib_duration_parity(dur)
         end
       end
     end
@@ -299,6 +297,56 @@ defmodule ExJSON.EncodeOptionsAndDeriveTest do
                "c" => 3
              }
 
+      # Mixed-key maps in strict mode must encode every value strictly once (even when nested).
+      parent = self()
+
+      once_frag = fn tag, json ->
+        ExJSON.Fragment.new(fn _opts ->
+          send(parent, {:encoded, tag})
+          json
+        end)
+      end
+
+      mixed_atom_first = %{
+        :a => once_frag.(:a, "1"),
+        :b => %{:inner => once_frag.(:inner, "2"), "other" => once_frag.(:other, "3")},
+        "c" => once_frag.(:c, "4")
+      }
+
+      assert ExJSON.decode!(ExJSON.encode!(mixed_atom_first, maps: :strict)) == %{
+               "a" => 1,
+               "b" => %{"inner" => 2, "other" => 3},
+               "c" => 4
+             }
+
+      for tag <- [:a, :inner, :other, :c] do
+        assert_received {:encoded, ^tag}
+        refute_received {:encoded, ^tag}
+      end
+
+      mixed_bin_first = %{
+        "k1" => once_frag.(:k1, "10"),
+        "k2" => once_frag.(:k2, "20"),
+        :k3 => once_frag.(:k3, "30")
+      }
+
+      assert ExJSON.decode!(ExJSON.encode!(mixed_bin_first, maps: :strict)) == %{
+               "k1" => 10,
+               "k2" => 20,
+               "k3" => 30
+             }
+
+      for tag <- [:k1, :k2, :k3] do
+        assert_received {:encoded, ^tag}
+        refute_received {:encoded, ^tag}
+      end
+
+      mixed_dup = %{:dup => once_frag.(:dup_atom, "1"), "dup" => once_frag.(:dup_bin, "2")}
+      assert {:error, {:duplicate_key, "dup"}} = ExJSON.encode(mixed_dup, maps: :strict)
+      assert {:encoded, first_tag} = receive(do: (msg -> msg), after: (0 -> :none))
+      assert first_tag in [:dup_atom, :dup_bin]
+      refute_received {:encoded, _}
+
       for mode_opts <- [[escape: :html_safe], [maps: :strict]] do
         for arr <- [
               [%{}],
@@ -478,32 +526,52 @@ defmodule ExJSON.EncodeOptionsAndDeriveTest do
     alias ExJSON.EncoderTestSupport.DerivedReservedFieldNames
     require ExJSON.Helpers
 
-    test "supports :opts, :cc, and :other fields in @derive and ExJSON.Helpers macros" do
-      s = %DerivedReservedFieldNames{opts: 1, cc: "</script>", other: true}
+    test "supports :opts, :cc, :other, and special-form fields in @derive and ExJSON.Helpers macros" do
+      s = %DerivedReservedFieldNames{
+        opts: 1,
+        cc: "</script>",
+        other: true,
+        __ENV__: "env",
+        __MODULE__: "mod"
+      }
 
       assert ExJSON.decode!(ExJSON.encode!(s)) == %{
                "opts" => 1,
                "cc" => "</script>",
-               "other" => true
+               "other" => true,
+               "__ENV__" => "env",
+               "__MODULE__" => "mod"
              }
 
       html_json = ExJSON.encode!(s, escape: :html_safe)
       refute String.contains?(html_json, "</script>")
-      assert ExJSON.decode!(html_json) == %{"opts" => 1, "cc" => "</script>", "other" => true}
 
-      frag = ExJSON.Helpers.json_map(cc: 1, opts: "</script>", other: 3)
-      assert ExJSON.encode!(frag) == ~S({"cc":1,"opts":"</script>","other":3})
+      assert ExJSON.decode!(html_json) == %{
+               "opts" => 1,
+               "cc" => "</script>",
+               "other" => true,
+               "__ENV__" => "env",
+               "__MODULE__" => "mod"
+             }
+
+      frag = ExJSON.Helpers.json_map(cc: 1, opts: "</script>", __ENV__: "e", __MODULE__: "m")
+
+      assert ExJSON.encode!(frag) ==
+               ~S({"cc":1,"opts":"</script>","__ENV__":"e","__MODULE__":"m"})
 
       assert ExJSON.encode!(frag, escape: :html_safe) ==
-               ~S({"cc":1,"opts":"\u003C\/script>","other":3})
+               ~S({"cc":1,"opts":"\u003C\/script>","__ENV__":"e","__MODULE__":"m"})
 
       taken =
-        ExJSON.Helpers.json_map_take(%{cc: 10, opts: "<b>", other: 20}, [:cc, :opts, :other])
+        ExJSON.Helpers.json_map_take(
+          %{cc: 10, opts: "<b>", __ENV__: 20, _: 30},
+          [:cc, :opts, :__ENV__, :_]
+        )
 
-      assert ExJSON.encode!(taken) == ~S({"cc":10,"opts":"<b>","other":20})
+      assert ExJSON.encode!(taken) == ~S({"cc":10,"opts":"<b>","__ENV__":20,"_":30})
 
       assert ExJSON.encode!(taken, escape: :html_safe) ==
-               ~S({"cc":10,"opts":"\u003Cb>","other":20})
+               ~S({"cc":10,"opts":"\u003Cb>","__ENV__":20,"_":30})
     end
 
     test "applies :html_safe, :javascript_safe, and :unicode_safe escaping to nested custom encoders" do
@@ -564,15 +632,8 @@ defmodule ExJSON.EncodeOptionsAndDeriveTest do
 
   if Code.ensure_loaded?(JSON.Encoder) do
     describe "Elixir 1.18+ JSON.Encoder interop" do
-      alias ExJSON.EncoderTestSupport.BothProtocolsStruct
-      alias ExJSON.EncoderTestSupport.StdlibByteListStruct
-      alias ExJSON.EncoderTestSupport.StdlibCustomStruct
-      alias ExJSON.EncoderTestSupport.StdlibDerivedStruct
-      alias ExJSON.EncoderTestSupport.StdlibInvalidUtf8Struct
-      alias ExJSON.EncoderTestSupport.StdlibRawHtmlStruct
-
       test "encodes structs implementing JSON.Encoder across /1, /2 options, and protocol calls" do
-        derived = %StdlibDerivedStruct{
+        derived = %ExJSON.EncoderTestSupport.StdlibDerivedStruct{
           id: 7,
           payload: %{z: "</script>", a: 1},
           secret: "omit_me"
@@ -591,18 +652,27 @@ defmodule ExJSON.EncodeOptionsAndDeriveTest do
         opts_json = ExJSON.encode!(derived, escape: :html_safe, sort_keys: true)
         assert opts_json == ~S({"id":7,"payload":{"a":1,"z":"\u003C\/script>"}})
 
-        custom = %StdlibCustomStruct{tag: "<b>", data: %{b: 2, a: 1}}
+        custom = %ExJSON.EncoderTestSupport.StdlibCustomStruct{tag: "<b>", data: %{b: 2, a: 1}}
 
         assert ExJSON.encode!(%{wrapped: [custom]}, escape: :html_safe, sort_keys: true) ==
                  ~S({"wrapped":[{"tag":"\u003Cb>","data":{"a":1,"b":2}}]})
 
         # UTF-8 byte lists returned by JSON.Encoder preserve byte semantics (not Latin-1 code points).
-        assert ExJSON.encode!(%StdlibByteListStruct{}) == "\"é\""
-        assert ExJSON.decode!(ExJSON.encode!(%StdlibByteListStruct{})) == "é"
-        assert ExJSON.encode!(%StdlibByteListStruct{}, escape: :unicode_safe) == ~S("\u00E9")
+        assert ExJSON.encode!(%ExJSON.EncoderTestSupport.StdlibByteListStruct{}) == "\"é\""
+
+        assert ExJSON.decode!(ExJSON.encode!(%ExJSON.EncoderTestSupport.StdlibByteListStruct{})) ==
+                 "é"
+
+        assert ExJSON.encode!(%ExJSON.EncoderTestSupport.StdlibByteListStruct{},
+                 escape: :unicode_safe
+               ) == ~S("\u00E9")
 
         # Raw HTML literals returned by custom JSON.Encoder are still escaped under :html_safe.
-        raw_html = ExJSON.encode!(%{inner: %StdlibRawHtmlStruct{}}, escape: :html_safe)
+        raw_html =
+          ExJSON.encode!(%{inner: %ExJSON.EncoderTestSupport.StdlibRawHtmlStruct{}},
+            escape: :html_safe
+          )
+
         refute String.contains?(raw_html, "</script>")
 
         assert ExJSON.decode!(raw_html) == %{
@@ -610,12 +680,12 @@ defmodule ExJSON.EncodeOptionsAndDeriveTest do
                }
 
         # ExJSON.Encoder takes precedence when both protocols are implemented.
-        both = %BothProtocolsStruct{value: 99}
+        both = %ExJSON.EncoderTestSupport.BothProtocolsStruct{value: 99}
         assert ExJSON.encode!(both) == ~S({"winner":"ex_json","value":99})
         assert ExJSON.encode!(both, escape: :html_safe) == ~S({"winner":"ex_json","value":99})
 
         # Invalid UTF-8 returned by a custom JSON.Encoder is rejected.
-        bad = %StdlibInvalidUtf8Struct{}
+        bad = %ExJSON.EncoderTestSupport.StdlibInvalidUtf8Struct{}
         assert {:error, :invalid_utf8} = Encoder.encode(bad)
         assert {:error, :invalid_utf8} = ExJSON.encode(bad)
         assert {:error, :invalid_utf8} = ExJSON.encode(bad, escape: :html_safe)
@@ -626,6 +696,14 @@ defmodule ExJSON.EncodeOptionsAndDeriveTest do
                  ExJSON.encode(%PlainStruct{name: "x", count: 1})
       end
     end
+  end
+
+  if Code.ensure_loaded?(JSON) do
+    defp assert_stdlib_duration_parity(dur) do
+      assert ExJSON.encode!(dur) == JSON.encode!(dur)
+    end
+  else
+    defp assert_stdlib_duration_parity(_dur), do: :ok
   end
 
   defp assert_escape_parity(sample, encoded, _mode)

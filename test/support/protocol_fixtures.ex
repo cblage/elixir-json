@@ -94,7 +94,7 @@ end
 defmodule ExJSON.EncoderTestSupport.DerivedReservedFieldNames do
   @moduledoc false
   @derive ExJSON.Encoder
-  defstruct [:opts, :cc, :other]
+  defstruct [:opts, :cc, :other, :__ENV__, :__MODULE__]
 end
 
 defmodule ExJSON.EncoderTestSupport.CustomHtmlStruct do

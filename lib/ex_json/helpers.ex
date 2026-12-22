@@ -36,7 +36,9 @@ defmodule ExJSON.Helpers do
         end
 
       entries ->
-        kv_vars = Enum.map(entries, fn {key, _expr} -> {key, generated_var(key)} end)
+        kv_vars =
+          Enum.map(entries, fn {key, _expr} -> {key, Macro.unique_var(:value, __MODULE__)} end)
+
         vars = Enum.map(kv_vars, &elem(&1, 1))
         exprs = Enum.map(entries, &elem(&1, 1))
         fragment_ast = build_fragment_ast(kv_vars)
@@ -82,7 +84,7 @@ defmodule ExJSON.Helpers do
         end
 
       _ ->
-        kv_vars = Enum.map(keys, &{&1, generated_var(&1)})
+        kv_vars = Enum.map(keys, &{&1, Macro.unique_var(:value, __MODULE__)})
         fragment_ast = build_fragment_ast(kv_vars)
 
         quote generated: true do
@@ -185,7 +187,4 @@ defmodule ExJSON.Helpers do
 
   defp all_escape_safe_ascii?(<<>>), do: true
   defp all_escape_safe_ascii?(_), do: false
-
-  defp generated_var(:_), do: {:__, [generated: true], __MODULE__.FieldUnderscore}
-  defp generated_var(name), do: {name, [generated: true], __MODULE__.Field}
 end

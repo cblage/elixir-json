@@ -72,20 +72,41 @@ defmodule ExJSON.DecodeOptionsTest do
       assert :binary.referenced_byte_size(hd(copied["nested"])) == byte_size(nested_val)
 
       for key <- Map.keys(copied) do
-        assert :binary.referenced_byte_size(key) == byte_size(key)
+        assert :binary.referenced_byte_size(key) ==
+                 :binary.referenced_byte_size(:binary.copy(key))
+
+        assert :binary.referenced_byte_size(key) < byte_size(big_json)
+
+        if byte_size(key) > 64 do
+          assert :binary.referenced_byte_size(key) == byte_size(key)
+        end
       end
 
       custom_copied = ExJSON.decode!(big_json, keys: & &1, strings: :copy)
 
       for key <- Map.keys(custom_copied) do
-        assert :binary.referenced_byte_size(key) == byte_size(key)
+        assert :binary.referenced_byte_size(key) ==
+                 :binary.referenced_byte_size(:binary.copy(key))
+
+        assert :binary.referenced_byte_size(key) < byte_size(big_json)
+
+        if byte_size(key) > 64 do
+          assert :binary.referenced_byte_size(key) == byte_size(key)
+        end
       end
 
       keys_only_copied = ExJSON.decode!(big_json, keys: :copy)
       assert keys_only_copied == ref_decoded
 
       for key <- Map.keys(keys_only_copied) do
-        assert :binary.referenced_byte_size(key) == byte_size(key)
+        assert :binary.referenced_byte_size(key) ==
+                 :binary.referenced_byte_size(:binary.copy(key))
+
+        assert :binary.referenced_byte_size(key) < byte_size(big_json)
+
+        if byte_size(key) > 64 do
+          assert :binary.referenced_byte_size(key) == byte_size(key)
+        end
       end
 
       assert :binary.referenced_byte_size(keys_only_copied[long_key]) >= 10_000
@@ -324,6 +345,41 @@ defmodule ExJSON.DecodeOptionsTest do
       assert {:ok, _} = ExJSON.decode(deep, max_depth: 200)
       assert {:error, {:max_depth_exceeded, 199}} = ExJSON.decode(deep, max_depth: 199)
       assert {:ok, _} = ExJSON.decode(deep, max_depth: :infinity)
+    end
+
+    test "decodes escaped strings inside nested arrays and malformed array closes under options" do
+      for opts <- [
+            [strings: :copy],
+            [keys: :copy],
+            [objects: :ordered_objects],
+            [max_depth: 10]
+          ] do
+        assert {:ok, decoded} = ExJSON.decode(~S({"a":["\n","x"]}), opts)
+        expected = ExJSON.decode!(~S({"a":["\n","x"]}), opts)
+        assert decoded == expected
+
+        if opts == [objects: :ordered_objects] do
+          assert decoded == ExJSON.OrderedObject.new([{"a", ["\n", "x"]}])
+        else
+          assert decoded == %{"a" => ["\n", "x"]}
+        end
+
+        assert {:ok, _} = ExJSON.decode(~S({"a":["\n","x","y\tz"],"b":[["a\/b","c"]]}), opts)
+
+        assert {:error, {:unexpected_token, "}"}} =
+                 ExJSON.decode(~S({"a":["\n"}), opts)
+      end
+    end
+
+    test "preserves full tail on strings with 2^27 literal bytes after an escape under options" do
+      literal_len = 0x8000000
+      payload = <<?", ?\\, ?n, :binary.copy("a", literal_len)::binary, ?z, ?">>
+
+      decoded = ExJSON.decode!(payload, keys: :copy)
+      assert byte_size(decoded) == literal_len + 2
+      assert binary_part(decoded, 0, 2) == "\na"
+      assert binary_part(decoded, literal_len + 1, 1) == "z"
+      :erlang.garbage_collect()
     end
   end
 

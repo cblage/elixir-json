@@ -41,6 +41,51 @@ defmodule ExJSON.Phase2ModulesAndErrorsTest do
       assert {:error, :bad_frag} = Encoder.encode(err_frag)
       assert {:error, :bad_frag} = ExJSON.encode(err_frag)
     end
+
+    test "applies contextual escape modes to static binary and iodata fragments" do
+      raw =
+        ~S[{"html":"</script><script>alert(1)</script>","sep":"] <>
+          "\u2028\u2029" <> ~S[","u":"café 😀"}]
+
+      bin_frag = Fragment.new(raw)
+      io_frag = Fragment.new([~S[{"html":"</script>","u":"café], ~S["}]])
+
+      # Default :json mode returns static fragments verbatim.
+      assert ExJSON.encode!(%{d: bin_frag}) == "{\"d\":" <> raw <> "}"
+
+      # :html_safe escapes /, <, U+2028, and U+2029 inside strings and is idempotent.
+      html = ExJSON.encode!(%{d: bin_frag}, escape: :html_safe)
+      refute String.contains?(html, "</script>")
+      refute String.contains?(html, "<")
+      refute String.contains?(html, "\u2028")
+      refute String.contains?(html, "\u2029")
+      assert ExJSON.decode!(html) == %{"d" => ExJSON.decode!(raw)}
+
+      already_escaped = Fragment.new(ExJSON.encode!(bin_frag, escape: :html_safe))
+      assert ExJSON.encode!(%{d: already_escaped}, escape: :html_safe) == html
+
+      io_html = ExJSON.encode!(%{d: io_frag}, escape: :html_safe)
+      refute String.contains?(io_html, "</script>")
+      assert ExJSON.decode!(io_html) == %{"d" => %{"html" => "</script>", "u" => "café"}}
+
+      # :javascript_safe escapes U+2028 and U+2029.
+      js = ExJSON.encode!(%{d: bin_frag}, escape: :javascript_safe)
+      refute String.contains?(js, "\u2028")
+      refute String.contains?(js, "\u2029")
+      assert ExJSON.decode!(js) == %{"d" => ExJSON.decode!(raw)}
+
+      # :unicode_safe escapes non-ASCII code points including supplementary characters.
+      uni = ExJSON.encode!(%{d: bin_frag}, escape: :unicode_safe)
+      assert Enum.all?(:binary.bin_to_list(uni), &(&1 < 128))
+      assert String.contains?(uni, "\\u00E9")
+      assert String.contains?(uni, "\\uD83D\\uDE00")
+      assert ExJSON.decode!(uni) == %{"d" => ExJSON.decode!(raw)}
+
+      # Invalid UTF-8 in static fragments is rejected under contextual escape modes.
+      bad_frag = Fragment.new(["\"", <<0xFF>>, "\""])
+      assert {:error, :invalid_utf8} = ExJSON.encode(%{d: bad_frag}, escape: :html_safe)
+      assert {:error, :invalid_utf8} = ExJSON.encode(%{d: bad_frag}, escape: :unicode_safe)
+    end
   end
 
   describe "ExJSON.OrderedObject" do
@@ -92,6 +137,22 @@ defmodule ExJSON.Phase2ModulesAndErrorsTest do
       assert {1, %OrderedObject{values: [{"a", "</script>"}, {"m", 3}]}} = Access.pop(obj, "z")
       assert {nil, ^obj} = Access.pop(obj, "absent")
       assert {:fallback, ^obj} = OrderedObject.pop(obj, "absent", :fallback)
+
+      # Exact key comparison (===) keeps 1 and 1.0 distinct across fetch, pop, and get_and_update.
+      num_obj = OrderedObject.new([{1, :int_val}])
+      assert Access.fetch(num_obj, 1) == {:ok, :int_val}
+      assert Access.fetch(num_obj, 1.0) == :error
+      assert OrderedObject.pop(num_obj, 1.0, :missing) == {:missing, num_obj}
+      assert Access.pop(num_obj, 1) == {:int_val, OrderedObject.new([])}
+
+      assert {nil, updated_num} =
+               Access.get_and_update(num_obj, 1.0, fn nil -> {nil, :float_val} end)
+
+      assert updated_num.values == [{1, :int_val}, {1.0, :float_val}]
+
+      # Popping a duplicate key returns the first value and removes all exact matches.
+      dup_obj = OrderedObject.new([{"a", 1}, {"b", 2}, {"a", 3}])
+      assert {1, %OrderedObject{values: [{"b", 2}]}} = Access.pop(dup_obj, "a")
 
       assert Enumerable.count(empty) == {:ok, 0}
       assert Enum.empty?(empty)

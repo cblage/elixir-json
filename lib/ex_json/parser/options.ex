@@ -476,39 +476,39 @@ defmodule ExJSON.Parser.Options do
   defp scan_str_tail(other, _o, _s, _l, _st, _cfg), do: throw({:unexpected_token, other})
 
   defp scan_str_bs(<<?/, ?\\, ?/, r::binary>>, o, s, l, st, cfg)
-       when s < @seg_limit and l < @seg_limit,
+       when byte_size(o) < @seg_limit,
        do: scan_str_esc(r, o, (s + l + 4) <<< 27, s <<< 31 ||| l <<< 4 ||| 8, st, cfg)
 
   defp scan_str_bs(<<?/, r::binary>>, o, s, l, st, cfg)
-       when s < @seg_limit and l < @seg_limit,
+       when byte_size(o) < @seg_limit,
        do: scan_str_esc(r, o, (s + l + 2) <<< 27, s <<< 31 ||| l <<< 4, st, cfg)
 
   defp scan_str_bs(<<?n, r::binary>>, o, s, l, st, cfg)
-       when s < @seg_limit and l < @seg_limit,
+       when byte_size(o) < @seg_limit,
        do: scan_str_esc(r, o, (s + l + 2) <<< 27, s <<< 31 ||| l <<< 4 ||| 1, st, cfg)
 
   defp scan_str_bs(<<?", r::binary>>, o, s, l, st, cfg)
-       when s < @seg_limit and l < @seg_limit,
+       when byte_size(o) < @seg_limit,
        do: scan_str_esc(r, o, (s + l + 2) <<< 27, s <<< 31 ||| l <<< 4 ||| 2, st, cfg)
 
   defp scan_str_bs(<<?\\, r::binary>>, o, s, l, st, cfg)
-       when s < @seg_limit and l < @seg_limit,
+       when byte_size(o) < @seg_limit,
        do: scan_str_esc(r, o, (s + l + 2) <<< 27, s <<< 31 ||| l <<< 4 ||| 3, st, cfg)
 
   defp scan_str_bs(<<?t, r::binary>>, o, s, l, st, cfg)
-       when s < @seg_limit and l < @seg_limit,
+       when byte_size(o) < @seg_limit,
        do: scan_str_esc(r, o, (s + l + 2) <<< 27, s <<< 31 ||| l <<< 4 ||| 4, st, cfg)
 
   defp scan_str_bs(<<?r, r::binary>>, o, s, l, st, cfg)
-       when s < @seg_limit and l < @seg_limit,
+       when byte_size(o) < @seg_limit,
        do: scan_str_esc(r, o, (s + l + 2) <<< 27, s <<< 31 ||| l <<< 4 ||| 5, st, cfg)
 
   defp scan_str_bs(<<?b, r::binary>>, o, s, l, st, cfg)
-       when s < @seg_limit and l < @seg_limit,
+       when byte_size(o) < @seg_limit,
        do: scan_str_esc(r, o, (s + l + 2) <<< 27, s <<< 31 ||| l <<< 4 ||| 6, st, cfg)
 
   defp scan_str_bs(<<?f, r::binary>>, o, s, l, st, cfg)
-       when s < @seg_limit and l < @seg_limit,
+       when byte_size(o) < @seg_limit,
        do: scan_str_esc(r, o, (s + l + 2) <<< 27, s <<< 31 ||| l <<< 4 ||| 7, st, cfg)
 
   defp scan_str_bs(r, o, s, l, st, {_km, copy?, _o, _f, _d} = cfg) do
@@ -607,25 +607,20 @@ defmodule ExJSON.Parser.Options do
     s = sl >>> 27
     l = sl &&& @seg_mask27
     adv = if idx == 8, do: 4, else: 2
+    f = s <<< 31 ||| l <<< 4 ||| idx
 
-    if s < @seg_limit and l < @seg_limit do
-      f = s <<< 31 ||| l <<< 4 ||| idx
+    case segs do
+      f1 when is_integer(f1) ->
+        scan_str_esc(r, o, (s + l + adv) <<< 27, [f | f1], st, cfg)
 
-      case segs do
-        f1 when is_integer(f1) ->
-          scan_str_esc(r, o, (s + l + adv) <<< 27, [f | f1], st, cfg)
+      [f2 | f1] when is_integer(f1) ->
+        scan_str_esc(r, o, (s + l + adv) <<< 27, [f, f2 | f1], st, cfg)
 
-        [f2 | f1] when is_integer(f1) ->
-          scan_str_esc(r, o, (s + l + adv) <<< 27, [f, f2 | f1], st, cfg)
+      [f3, f2 | f1] when is_integer(f1) ->
+        scan_str_esc(r, o, (s + l + adv) <<< 27, [f, f3, f2 | f1], st, cfg)
 
-        [f3, f2 | f1] when is_integer(f1) ->
-          scan_str_esc(r, o, (s + l + adv) <<< 27, [f, f3, f2 | f1], st, cfg)
-
-        _ ->
-          overflow_str_seg(r, o, s, l, adv, idx, segs, {st, cfg})
-      end
-    else
-      overflow_str_seg(r, o, s, l, adv, idx, segs, {st, cfg})
+      _ ->
+        overflow_str_seg(r, o, s, l, adv, idx, segs, {st, cfg})
     end
   end
 
@@ -636,7 +631,8 @@ defmodule ExJSON.Parser.Options do
     ret_val_bin(after_str, maybe_copy(raw, copy?), o, next_p, st, cfg)
   end
 
-  defp finish_str_segs_sl(<<?,, ?", r::binary>>, o, segs, sl, [n, k, a | st], cfg) do
+  defp finish_str_segs_sl(<<?,, ?", r::binary>>, o, segs, sl, [n, k, a | st], cfg)
+       when is_integer(n) do
     s = sl >>> 27
     l = sl &&& @seg_mask27
     scan_key(r, o, s + l + 3, 0, [{k, build_str_segs(segs, o, s, l)} | a], n + 1, st, cfg)
@@ -649,7 +645,8 @@ defmodule ExJSON.Parser.Options do
          sl,
          [n, k, a | st],
          {_k, _c, objs, _f, _d} = cfg
-       ) do
+       )
+       when is_integer(n) do
     s = sl >>> 27
     l = sl &&& @seg_mask27
     val = finish_obj([{k, build_str_segs(segs, o, s, l)} | a], n + 1, objs)

@@ -6,7 +6,7 @@ defmodule ExJSON.Stream do
   `decode/2`, `decode!/2`, `decode_many/2`, and `decode_many!/2` frame values incrementally using
   7-byte SWAR scanning across arbitrary chunk boundaries (including mid-UTF-8 sequences,
   mid-escapes, mid-numbers, and nested containers), concatenated JSON values (`{"a":1}{"b":2}`),
-  and newline-delimited JSON (`File.stream!(path, :line)` or `File.stream!(path, 64_000)`).
+  and newline-delimited JSON (`File.stream!(path)` or `File.stream!(path, [], 65_536)`).
 
   Decoding accepts all `ExJSON.decode/2` options (`:keys`, `:strings`, `:objects`, `:floats`,
   `:duplicate_keys`, and `:max_depth`) plus `:max_buffer_size` (`:infinity` or a positive integer

@@ -19,6 +19,13 @@ Point Phoenix, Plug, or Postgrex to `ExJSON`:
 ```elixir
 # config/config.exs
 config :phoenix, :json_library, ExJSON
+config :postgrex, :json_library, ExJSON
+```
+
+Postgrex reads `:json_library` at compile time, so recompile it after updating your configuration:
+
+```bash
+mix deps.clean postgrex --build
 ```
 
 When `:decimal` (`~> 1.0 or ~> 2.0 or ~> 3.0`) is installed in your application, `ExJSON` enables `Decimal` encoding and `floats: :decimals` decoding automatically.

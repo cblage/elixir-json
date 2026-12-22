@@ -27,12 +27,7 @@ defmodule ExJSON.OrderedObject do
   end
 
   @impl Access
-  def fetch(%__MODULE__{values: values}, key) do
-    case :lists.keyfind(key, 1, values) do
-      {_, value} -> {:ok, value}
-      false -> :error
-    end
-  end
+  def fetch(%__MODULE__{values: values}, key), do: do_fetch(values, key)
 
   @impl Access
   def get_and_update(%__MODULE__{values: values} = obj, key, function)
@@ -43,11 +38,15 @@ defmodule ExJSON.OrderedObject do
 
   @impl Access
   def pop(%__MODULE__{values: values} = obj, key, default \\ nil) do
-    case :lists.keyfind(key, 1, values) do
-      {_, value} -> {value, %{obj | values: delete_key(values, key)}}
-      false -> {default, obj}
+    case do_fetch(values, key) do
+      {:ok, value} -> {value, %{obj | values: delete_key(values, key)}}
+      :error -> {default, obj}
     end
   end
+
+  defp do_fetch([{key, value} | _rest], key), do: {:ok, value}
+  defp do_fetch([_ | rest], key), do: do_fetch(rest, key)
+  defp do_fetch([], _key), do: :error
 
   defp do_get_and_update([{key, current} | rest], acc, key, fun) do
     case fun.(current) do

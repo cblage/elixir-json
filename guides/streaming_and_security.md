@@ -33,7 +33,8 @@ When injecting encoded JSON into an HTML `<script>` tag, pass `escape: :html_saf
 ExJSON.encode!(payload, escape: :html_safe)
 ```
 
-Use `escape: :javascript_safe` for JavaScript string contexts (`U+2028` and `U+2029`) or `escape: :unicode_safe` to emit pure ASCII with `\uXXXX` and UTF-16 surrogate escapes.
+Use `escape: :javascript_safe` when embedding output as a JavaScript JSON value expression (escaping `U+2028` and `U+2029`), or `escape: :unicode_safe` to emit pure ASCII with `\uXXXX` and UTF-16 surrogate escapes.
+Embedding JSON inside a surrounding single-quoted or template-literal JavaScript string requires separate context-specific escaping because `:javascript_safe` does not escape apostrophes or backticks.
 
 ## Lazy Streaming and NDJSON Decoding
 
@@ -41,7 +42,7 @@ Use `escape: :javascript_safe` for JavaScript string contexts (`U+2028` and `U+2
 Chunks may split mid-UTF-8 sequence, mid-escape, mid-number, or mid-container, and records may be separated by newlines (NDJSON), arbitrary whitespace, or nothing at all (`{"a":1}{"b":2}`).
 
 ```elixir
-File.stream!("events.ndjson", 65_536)
+File.stream!("events.ndjson", [], 65_536)
 |> ExJSON.Stream.decode!(max_depth: 32, max_buffer_size: 1_048_576)
 |> Stream.each(&process_event/1)
 |> Stream.run()

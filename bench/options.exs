@@ -7,8 +7,8 @@ defmodule ExJSON.OptionsBench do
   @target_sample_us 25_000
 
   def run do
-    rounds = parse_int("BENCH_ROUNDS", @default_rounds)
-    warmup = parse_int("BENCH_WARMUP", @default_warmup)
+    rounds = parse_int("BENCH_ROUNDS", @default_rounds, 1)
+    warmup = parse_int("BENCH_WARMUP", @default_warmup, 0)
     filter = parse_filter(System.get_env("BENCH_FILTER"))
 
     workloads =
@@ -203,13 +203,13 @@ defmodule ExJSON.OptionsBench do
   end
 
   defp measure_interleaved(ex_fun, js_fun, iters, warmup, rounds) do
-    for _ <- 1..warmup do
+    for _ <- 1..warmup//1 do
       run_n(ex_fun, iters)
       run_n(js_fun, iters)
     end
 
     {ex_samples, js_samples} =
-      Enum.reduce(1..rounds, {[], []}, fn round, {ex_acc, js_acc} ->
+      Enum.reduce(1..rounds//1, {[], []}, fn round, {ex_acc, js_acc} ->
         if rem(round, 2) == 1 do
           t_ex = time_n(ex_fun, iters)
           t_js = time_n(js_fun, iters)
@@ -272,11 +272,18 @@ defmodule ExJSON.OptionsBench do
     |> File.read!()
   end
 
-  defp parse_int(env, default) do
-    case System.get_env(env) do
-      nil -> default
-      val -> String.to_integer(val)
+  defp parse_int(env, default, min) do
+    val =
+      case System.get_env(env) do
+        nil -> default
+        raw -> String.to_integer(raw)
+      end
+
+    if val < min do
+      Mix.raise("#{env} must be >= #{min}, got: #{val}")
     end
+
+    val
   end
 
   defp parse_filter(nil), do: nil

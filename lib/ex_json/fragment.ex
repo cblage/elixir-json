@@ -21,12 +21,23 @@ defmodule ExJSON.Fragment do
   @doc """
   Wraps pre-encoded JSON `iodata` or a 1-arity encoder function into a fragment.
 
+  Static `iodata` fragments are embedded verbatim under default `:json` escaping,
+  while contextual escape modes (`:html_safe`, `:javascript_safe`, and
+  `:unicode_safe`) validate UTF-8 and escape string literals inside the fragment.
+
   When given a 1-arity function, it receives the internal encoder options token
   (`:default` on the default `/1` path or the options tuple on `/2`).
   """
   @spec new(iodata() | (term() -> iodata())) :: t()
   def new(iodata) when is_binary(iodata) or is_list(iodata) do
-    %__MODULE__{encode: fn _opts -> iodata end}
+    %__MODULE__{
+      encode: fn
+        :default -> iodata
+        {:default, _cc} -> iodata
+        {:json, _maps, _cc} -> iodata
+        opts -> ExJSON.Encoder.JsonEscape.apply_iodata(iodata, opts)
+      end
+    }
   end
 
   def new(encode) when is_function(encode, 1) do

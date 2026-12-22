@@ -435,7 +435,10 @@ defmodule ExJSON.Encoder.Options do
     end
   end
 
-  defp encode_map_strict_bin(_other, map, cfg, _acc), do: encode_map_strict_mixed(map, cfg)
+  defp encode_map_strict_bin(other, map, {escape, _maps, cc} = cfg, acc) do
+    visited = collect_strict_bin_visited(:maps.next(:maps.iterator(map)), escape, cc, %{})
+    encode_map_strict_loop(other, cfg, visited, acc)
+  end
 
   defp encode_map_strict_atom({key, value, iter}, map, {escape, _maps, cc} = cfg, acc)
        when is_atom(key) do
@@ -447,7 +450,26 @@ defmodule ExJSON.Encoder.Options do
     end
   end
 
-  defp encode_map_strict_atom(_other, map, cfg, _acc), do: encode_map_strict_mixed(map, cfg)
+  defp encode_map_strict_atom(other, map, {escape, _maps, cc} = cfg, acc) do
+    visited = collect_strict_atom_visited(:maps.next(:maps.iterator(map)), escape, cc, %{})
+    encode_map_strict_loop(other, cfg, visited, acc)
+  end
+
+  defp collect_strict_bin_visited({key, _value, iter}, escape, cc, visited)
+       when is_binary(key) do
+    k_bin = strict_key_bin(escape_inner(key, escape, cc))
+    collect_strict_bin_visited(:maps.next(iter), escape, cc, Map.put(visited, k_bin, true))
+  end
+
+  defp collect_strict_bin_visited(_other, _escape, _cc, visited), do: visited
+
+  defp collect_strict_atom_visited({key, _value, iter}, escape, cc, visited)
+       when is_atom(key) do
+    k_bin = strict_key_bin(escape_inner(Atom.to_string(key), escape, cc))
+    collect_strict_atom_visited(:maps.next(iter), escape, cc, Map.put(visited, k_bin, true))
+  end
+
+  defp collect_strict_atom_visited(_other, _escape, _cc, visited), do: visited
 
   defp encode_map_strict_mixed(map, {escape, _maps, cc} = cfg) do
     {key, value, iter} = :maps.next(:maps.iterator(map))
