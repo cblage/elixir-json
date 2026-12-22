@@ -285,6 +285,106 @@ defmodule ExJSON.EncoderProtocolAndEdgeCasesTest do
         assert_raise ExJSON.Encoder.Error, fn -> ExJSON.encode_to_iodata!(term) end
       end
     end
+
+    @escape_modes [:json, :html_safe, :javascript_safe, :unicode_safe]
+
+    # Each part of a string, and its output in the four modes.
+    @escaped_parts [
+      {"a", ["a", "a", "a", "a"]},
+      {"\n", ["\\n", "\\n", "\\n", "\\n"]},
+      {"\r\n", ["\\r\\n", "\\r\\n", "\\r\\n", "\\r\\n"]},
+      {"\"", ["\\\"", "\\\"", "\\\"", "\\\""]},
+      {<<0x1F>>, ["\\u001F", "\\u001F", "\\u001F", "\\u001F"]},
+      {"/", ["/", "\\/", "/", "/"]},
+      {"<", ["<", "\\u003C", "<", "<"]},
+      {"é", ["é", "é", "é", "\\u00E9"]},
+      {"你", ["你", "你", "你", "\\u4F60"]},
+      {"\u07FF\u0800", ["\u07FF\u0800", "\u07FF\u0800", "\u07FF\u0800", "\\u07FF\\u0800"]},
+      {"\u2028", ["\u2028", "\\u2028", "\\u2028", "\\u2028"]},
+      {"\u2029", ["\u2029", "\\u2029", "\\u2029", "\\u2029"]},
+      {"😀", ["😀", "😀", "😀", "\\uD83D\\uDE00"]}
+    ]
+
+    test "escapes each character at each place of short and long strings in each mode" do
+      for part <- @escaped_parts, before <- 0..130, rest <- [0, 3, 60, 130] do
+        assert_escaped([plain(before), part, plain(rest)])
+      end
+
+      for a <- @escaped_parts, b <- @escaped_parts, c <- @escaped_parts, start <- [0, 5, 45] do
+        assert_escaped([plain(start), a, b, c])
+      end
+    end
+
+    test "escapes many parts with gaps of each size between them" do
+      # The encoder changes its method after 40, 42, and 56 bytes, 112 bytes, and 128 bytes.
+      for gap <- [0, 1, 6, 7, 8, 13, 27, 28, 39, 40, 41, 42, 43, 56, 57, 111, 112, 113, 130],
+          count <- 1..18,
+          part <- @escaped_parts do
+        assert_escaped(List.duplicate([plain(gap), part], count) ++ [plain(3)])
+      end
+
+      for long <- [41, 57], short <- [0, 2, 20], part <- @escaped_parts do
+        assert_escaped(List.duplicate([plain(long), part, plain(short), part], 9))
+      end
+    end
+
+    test "escapes text that mixes characters of one to four bytes" do
+      parts =
+        Enum.filter(@escaped_parts, fn {text, _} -> text in ["a", "é", "你", "\u2028", "😀"] end)
+
+      for a <- parts, b <- parts, c <- parts, count <- [5, 40], special <- ["\n", "<"] do
+        special = List.keyfind(@escaped_parts, special, 0)
+        assert_escaped(List.duplicate([a, b, c], count))
+        assert_escaped([List.duplicate([a, b, c], count), special, List.duplicate([c, b], count)])
+      end
+    end
+
+    test "rejects a bad byte at each place of short and long strings in each mode" do
+      bad_parts = [
+        <<0x80>>,
+        <<0xC1, 0xBF>>,
+        <<0xC3>>,
+        <<0xE0, 0x9F, 0xBF>>,
+        <<0xE2, 0x80>>,
+        <<0xED, 0xA0, 0x80>>,
+        <<0xF0, 0x8F, 0xBF, 0xBF>>,
+        <<0xF4, 0x90, 0x80, 0x80>>
+      ]
+
+      starts = ["", "\n", "é", "你", String.duplicate("你好", 30), plain(60) <> "\n"]
+
+      for bad <- bad_parts,
+          start <- starts,
+          gap <- [0, 1, 5, 6, 7, 20, 45, 60, 113],
+          rest <- ["", "abc", "éabcdefg", "你好abcd", String.duplicate("é", 100)],
+          mode <- @escape_modes do
+        text = start <> plain(gap) <> bad <> rest
+        assert ExJSON.encode(text, escape: mode) == {:error, :invalid_utf8}
+        assert ExJSON.encode_to_iodata([text], escape: mode) == {:error, :invalid_utf8}
+      end
+    end
+
+    # `size` bytes of plain text
+    defp plain(size), do: binary_part(String.duplicate("The quick brown fox. ", 7), 0, size)
+
+    defp assert_escaped(parts) do
+      parts = List.flatten(parts)
+      text = Enum.map_join(parts, &part_text/1)
+
+      for {mode, index} <- Enum.with_index(@escape_modes) do
+        json = "\"" <> Enum.map_join(parts, &part_output(&1, index)) <> "\""
+
+        assert {mode, ExJSON.encode!(text, escape: mode)} == {mode, json}
+        iodata = ExJSON.encode_to_iodata!(%{text => text}, escape: mode)
+        assert {mode, IO.iodata_to_binary(iodata)} == {mode, "{#{json}:#{json}}"}
+      end
+    end
+
+    defp part_text({text, _outputs}), do: text
+    defp part_text(text), do: text
+
+    defp part_output({_text, outputs}, index), do: Enum.at(outputs, index)
+    defp part_output(text, _index), do: text
   end
 
   describe "exception formatting" do
