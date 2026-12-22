@@ -4,6 +4,7 @@ defmodule DocTest do
   use ExUnit.Case
 
   doctest ExJSON
+  doctest ExJSON.Stream
 
   doctest ExJSON.Encoder
   doctest ExJSON.Formatter

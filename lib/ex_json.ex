@@ -25,15 +25,20 @@ defmodule ExJSON do
           {:escape, escape_opt()}
           | {:maps, maps_opt()}
           | {:pretty, boolean() | Formatter.opts()}
+          | {:sort_keys, boolean()}
   @type keys_opt :: :strings | :copy | :atoms | :atoms! | (String.t() -> term())
   @type strings_opt :: :reference | :copy
   @type objects_opt :: :maps | :ordered_objects
   @type floats_opt :: :native | :decimals
+  @type duplicate_keys_opt :: :last | :first | :error
+  @type max_depth_opt :: :infinity | pos_integer()
   @type decode_opt ::
           {:keys, keys_opt()}
           | {:strings, strings_opt()}
           | {:objects, objects_opt()}
           | {:floats, floats_opt()}
+          | {:duplicate_keys, duplicate_keys_opt()}
+          | {:max_depth, max_depth_opt()}
 
   @doc """
   Returns a JSON string representation of the Elixir term.
@@ -43,6 +48,9 @@ defmodule ExJSON do
     * `:escape` - `:json` (default), `:html_safe`, `:javascript_safe`, or `:unicode_safe`.
     * `:maps` - `:naive` (default) or `:strict` (rejects duplicate encoded object keys).
     * `:pretty` - `false` (default), `true`, or a keyword list accepted by `ExJSON.Formatter`.
+    * `:sort_keys` - `false` (default) or `true` to sort map and keyword-list object keys in
+      ascending lexicographical order for deterministic output (while preserving explicit
+      `ExJSON.OrderedObject`, `@derive`, and `ExJSON.Helpers` key order).
 
   ## Examples
 
@@ -120,6 +128,12 @@ defmodule ExJSON do
       preserving JSON key order).
     * `:floats` - `:native` (default) or `:decimals` (decodes JSON floats into `Decimal` structs
       when `Decimal` is available).
+    * `:duplicate_keys` - `:last` (default, last-key-wins), `:first` (first-key-wins, matching
+      `Jason` and OTP `:json`), or `:error` (rejects objects containing duplicate keys with
+      `{:error, {:duplicate_key, key}}` or `ExJSON.Decoder.Error`).
+    * `:max_depth` - `:infinity` (default) or a positive integer capping container (`{}`/`[]`)
+      nesting depth; deeper inputs fail with `{:error, {:max_depth_exceeded, limit}}` or
+      `ExJSON.Decoder.Error`.
 
   ## Examples
 

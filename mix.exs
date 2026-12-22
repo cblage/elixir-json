@@ -73,6 +73,7 @@ defmodule ExJSON.MixProject do
       groups_for_modules: [
         "Core API": [
           ExJSON,
+          ExJSON.Stream,
           ExJSON.Formatter,
           ExJSON.Fragment,
           ExJSON.OrderedObject,

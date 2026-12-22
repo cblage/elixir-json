@@ -16,8 +16,10 @@ All notable changes to `json` (`ExJSON`) are documented in this file.
 ### Added
 
 - Added `ExJSON.encode_to_iodata/1,2` and `ExJSON.encode_to_iodata!/1,2` returning validated JSON iodata without intermediate binary flattening.
-- Added `/2` options APIs across `ExJSON.encode/2`, `ExJSON.encode!/2`, `ExJSON.encode_to_iodata/2`, and `ExJSON.encode_to_iodata!/2` supporting `:escape` (`:json`, `:html_safe`, `:javascript_safe`, `:unicode_safe`), `:maps` (`:naive`, `:strict`), and `:pretty` (`false`, `true`, or `ExJSON.Formatter` options).
-- Added `/2` options APIs across `ExJSON.decode/2` and `ExJSON.decode!/2` supporting `:keys` (`:strings`, `:copy`, `:atoms`, `:atoms!`, or a 1-arity function), `:strings` (`:reference`, `:copy`), `:objects` (`:maps`, `:ordered_objects`), and `:floats` (`:native`, `:decimals`).
+- Added `/2` options APIs across `ExJSON.encode/2`, `ExJSON.encode!/2`, `ExJSON.encode_to_iodata/2`, and `ExJSON.encode_to_iodata!/2` supporting `:escape` (`:json`, `:html_safe`, `:javascript_safe`, `:unicode_safe`), `:maps` (`:naive`, `:strict`), `:pretty` (`false`, `true`, or `ExJSON.Formatter` options), and `:sort_keys` (`false`, `true`).
+- Added `/2` options APIs across `ExJSON.decode/2` and `ExJSON.decode!/2` supporting `:keys` (`:strings`, `:copy`, `:atoms`, `:atoms!`, or a 1-arity function), `:strings` (`:reference`, `:copy`), `:objects` (`:maps`, `:ordered_objects`), `:floats` (`:native`, `:decimals`), `:duplicate_keys` (`:last`, `:first`, `:error`), and `:max_depth` (`:infinity` or a positive integer).
+- Added `ExJSON.Stream` (`decode/2`, `decode!/2`, `decode_many/2`, `decode_many!/2`) for lazy chunked streaming and NDJSON / concatenated JSON decoding with incremental `max_depth` enforcement.
+- Added automatic Elixir 1.18+ `JSON.Encoder` interoperability for third-party structs that explicitly implement or derive stdlib `JSON.Encoder` while keeping strict `Protocol.UndefinedError` on structs implementing neither protocol.
 - Added `@derive ExJSON.Encoder` (with `:only` and `:except` options and `Protocol.derive/3` support) to omit `:__struct__`, pre-encode static field keys at compile time, and propagate encoding options into struct values.
 - Added `ExJSON.Formatter` (`pretty_print/2`, `pretty_print_to_iodata/2`, `minimize/2`, `minimize_to_iodata/2`) for binaries and iodata.
 - Added `ExJSON.Fragment` (`new/1`) to inject pre-encoded JSON binaries, iodata, or option-aware encoder functions without decoding and re-encoding.

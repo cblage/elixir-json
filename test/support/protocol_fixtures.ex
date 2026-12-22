@@ -98,3 +98,45 @@ end
 
 require Protocol
 Protocol.derive(ExJSON.Encoder, ExJSON.EncoderTestSupport.ExternalStruct, only: [:label])
+
+if Code.ensure_loaded?(JSON.Encoder) do
+  defmodule ExJSON.EncoderTestSupport.StdlibDerivedStruct do
+    @moduledoc false
+    @derive {JSON.Encoder, only: [:id, :payload]}
+    defstruct [:id, :payload, :secret]
+  end
+
+  defmodule ExJSON.EncoderTestSupport.StdlibCustomStruct do
+    @moduledoc false
+    defstruct [:tag, :data]
+
+    defimpl JSON.Encoder do
+      def encode(%{tag: tag, data: data}, encoder) do
+        [?{, "\"tag\":", encoder.(tag, encoder), ",\"data\":", encoder.(data, encoder), ?}]
+      end
+    end
+  end
+
+  defmodule ExJSON.EncoderTestSupport.StdlibInvalidUtf8Struct do
+    @moduledoc false
+    defstruct []
+
+    defimpl JSON.Encoder do
+      def encode(_val, _encoder), do: [?", <<0xFF>>, ?"]
+    end
+  end
+
+  defmodule ExJSON.EncoderTestSupport.BothProtocolsStruct do
+    @moduledoc false
+    defstruct [:value]
+
+    defimpl ExJSON.Encoder do
+      def encode(%{value: v}), do: {:ok, ~s({"winner":"ex_json","value":#{v}})}
+      def typeof(_), do: :object
+    end
+
+    defimpl JSON.Encoder do
+      def encode(%{value: v}, _encoder), do: ~s({"winner":"stdlib","value":#{v}})
+    end
+  end
+end

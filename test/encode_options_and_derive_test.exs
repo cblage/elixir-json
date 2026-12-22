@@ -375,12 +375,16 @@ defmodule ExJSON.EncodeOptionsAndDeriveTest do
 
   describe "encode/2 and Formatter option validation" do
     test "raises ArgumentError on unknown or invalid options" do
+      assert_raise ArgumentError, fn -> ExJSON.encode(%{}, sort_keys: :yes) end
+      assert_raise ArgumentError, fn -> ExJSON.encode!(%{}, sort_keys: :yes) end
+
       for opts <- [
             [escape: :bogus],
             [maps: :bogus],
             [pretty: :bogus],
             [pretty: [bogus: "x"]],
             [pretty: [:not_kw]],
+            [sort_keys: :yes],
             [unknown: true],
             [:not_kw],
             :not_a_list
@@ -397,6 +401,126 @@ defmodule ExJSON.EncodeOptionsAndDeriveTest do
       assert_raise ArgumentError, fn -> Formatter.minimize("{}", :bad) end
       assert_raise ArgumentError, fn -> Formatter.minimize("{}", [:bad]) end
       assert_raise ArgumentError, fn -> Formatter.minimize("{}", unknown: "x") end
+    end
+  end
+
+  describe "encode/2 sort_keys: true" do
+    test "sorts map and keyword-list keys deterministically across nested containers and options" do
+      map = %{
+        "z" => 1,
+        "a" => %{"d" => 4, "b" => 2, "c" => [%{y: 9, x: 8}]},
+        "m" => true,
+        10 => "ten",
+        2 => "two"
+      }
+
+      expected = ~S({"10":"ten","2":"two","a":{"b":2,"c":[{"x":8,"y":9}],"d":4},"m":true,"z":1})
+      assert ExJSON.encode!(map, sort_keys: true) == expected
+      assert {:ok, ^expected} = ExJSON.encode(map, sort_keys: true)
+      assert IO.iodata_to_binary(ExJSON.encode_to_iodata!(map, sort_keys: true)) == expected
+      assert {:ok, io} = ExJSON.encode_to_iodata(map, sort_keys: true)
+      assert IO.iodata_to_binary(io) == expected
+
+      assert ExJSON.encode!(%{}, sort_keys: true) == "{}"
+      assert ExJSON.encode!(%{"only" => 1}, sort_keys: true) == ~S({"only":1})
+
+      assert ExJSON.encode!(%{z: 1, a: 2, m: 3}, sort_keys: false) |> ExJSON.decode!() == %{
+               "z" => 1,
+               "a" => 2,
+               "m" => 3
+             }
+
+      # Keyword lists are sorted stably while OrderedObject keeps its explicit order.
+      assert ExJSON.encode!([z: 1, a: 2, b: 3, a: 4], sort_keys: true) ==
+               ~S({"a":2,"a":4,"b":3,"z":1})
+
+      ord = ExJSON.OrderedObject.new([{"z", %{b: 2, a: 1}}, {"a", 0}])
+      assert ExJSON.encode!(ord, sort_keys: true) == ~S({"z":{"a":1,"b":2},"a":0})
+
+      # Logical UTF-8 key order holds even under :html_safe escaping.
+      html_map = %{"<" => 1, "a" => "</script>", "/" => 2}
+
+      assert ExJSON.encode!(html_map, sort_keys: true, escape: :html_safe) ==
+               ~S({"\/":2,"\u003C":1,"a":"\u003C\/script>"})
+
+      assert ExJSON.encode!(%{b: 2, a: 1}, sort_keys: true, pretty: true) ==
+               "{\n  \"a\": 1,\n  \"b\": 2\n}"
+
+      assert {:error, :invalid_utf8} = ExJSON.encode(%{<<0xFF>> => 1, "a" => 2}, sort_keys: true)
+    end
+
+    test "enforces maps: :strict alongside sort_keys: true" do
+      assert {:error, {:duplicate_key, "a"}} =
+               ExJSON.encode(%{:a => 1, "a" => 2, "b" => 3}, sort_keys: true, maps: :strict)
+
+      assert {:error, {:duplicate_key, "a"}} =
+               ExJSON.encode([b: 1, a: 2, a: 3], sort_keys: true, maps: :strict)
+
+      assert {:error, {:duplicate_key, ~S(a\/b)}} =
+               ExJSON.encode(%{:"a/b" => 1, "a/b" => 2},
+                 sort_keys: true,
+                 maps: :strict,
+                 escape: :html_safe
+               )
+
+      assert ExJSON.encode!(%{b: 2, a: 1}, sort_keys: true, maps: :strict) == ~S({"a":1,"b":2})
+      assert ExJSON.encode!(%{a: 1}, sort_keys: true, maps: :strict) == ~S({"a":1})
+
+      dup_ord = ExJSON.OrderedObject.new([{:a, 1}, {"a", 2}])
+
+      assert {:error, {:duplicate_key, "a"}} =
+               ExJSON.encode(dup_ord, sort_keys: true, maps: :strict)
+    end
+  end
+
+  if Code.ensure_loaded?(JSON.Encoder) do
+    describe "Elixir 1.18+ JSON.Encoder interop" do
+      alias ExJSON.EncoderTestSupport.BothProtocolsStruct
+      alias ExJSON.EncoderTestSupport.StdlibCustomStruct
+      alias ExJSON.EncoderTestSupport.StdlibDerivedStruct
+      alias ExJSON.EncoderTestSupport.StdlibInvalidUtf8Struct
+
+      test "encodes structs implementing JSON.Encoder across /1, /2 options, and protocol calls" do
+        derived = %StdlibDerivedStruct{
+          id: 7,
+          payload: %{z: "</script>", a: 1},
+          secret: "omit_me"
+        }
+
+        assert {:ok, direct} = Encoder.encode(derived)
+
+        assert ExJSON.decode!(direct) == %{
+                 "id" => 7,
+                 "payload" => %{"a" => 1, "z" => "</script>"}
+               }
+
+        assert ExJSON.encode!(derived) == direct
+        assert IO.iodata_to_binary(ExJSON.encode_to_iodata!(derived)) == direct
+
+        opts_json = ExJSON.encode!(derived, escape: :html_safe, sort_keys: true)
+        assert opts_json == ~S({"id":7,"payload":{"a":1,"z":"\u003C\/script>"}})
+
+        custom = %StdlibCustomStruct{tag: "<b>", data: %{b: 2, a: 1}}
+
+        assert ExJSON.encode!(%{wrapped: [custom]}, escape: :html_safe, sort_keys: true) ==
+                 ~S({"wrapped":[{"tag":"\u003Cb>","data":{"a":1,"b":2}}]})
+
+        # ExJSON.Encoder takes precedence when both protocols are implemented.
+        both = %BothProtocolsStruct{value: 99}
+        assert ExJSON.encode!(both) == ~S({"winner":"ex_json","value":99})
+        assert ExJSON.encode!(both, escape: :html_safe) == ~S({"winner":"ex_json","value":99})
+
+        # Invalid UTF-8 returned by a custom JSON.Encoder is rejected.
+        bad = %StdlibInvalidUtf8Struct{}
+        assert {:error, :invalid_utf8} = Encoder.encode(bad)
+        assert {:error, :invalid_utf8} = ExJSON.encode(bad)
+        assert {:error, :invalid_utf8} = ExJSON.encode(bad, escape: :html_safe)
+        assert_raise ExJSON.Encoder.Error, fn -> ExJSON.encode!(bad) end
+
+        # Plain structs without either protocol still raise Protocol.UndefinedError.
+        assert {:error, %Protocol.UndefinedError{protocol: ExJSON.Encoder}} =
+                 ExJSON.encode(%PlainStruct{name: "x", count: 1})
+      end
     end
   end
 

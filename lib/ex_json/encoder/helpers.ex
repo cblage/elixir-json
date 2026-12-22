@@ -292,6 +292,14 @@ defmodule ExJSON.Encoder.Helpers do
     end
   end
 
+  @doc false
+  def validate_custom_utf8_iodata!(encoded) do
+    case :unicode.characters_to_binary(encoded) do
+      bin when is_binary(bin) -> bin
+      _ -> throw({:ex_json_encode_error, :invalid_utf8})
+    end
+  end
+
   defp keyword_list?([{key, _} | tail]) when is_atom(key), do: keyword_list?(tail)
   defp keyword_list?([]), do: true
   defp keyword_list?(_), do: false

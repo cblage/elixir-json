@@ -5,10 +5,12 @@ defmodule ExJSON.Parser.Options do
   import Bitwise
   import ExJSON.Parser.SWAR
 
+  alias ExJSON.Decoder.Error, as: DecoderError
   alias ExJSON.Decoder.UnexpectedEndOfBufferError
   alias ExJSON.Decoder.UnexpectedTokenError
   alias ExJSON.OrderedObject
   alias ExJSON.Parser.Number, as: NumberParser
+  alias ExJSON.Parser.OptionsHelpers
   alias ExJSON.Parser.String, as: StringParser
 
   @low7 0x7F7F7F7F7F7F7F
@@ -23,12 +25,13 @@ defmodule ExJSON.Parser.Options do
   @pow10 {1.0, 1.0e1, 1.0e2, 1.0e3, 1.0e4, 1.0e5, 1.0e6, 1.0e7, 1.0e8, 1.0e9, 1.0e10, 1.0e11,
           1.0e12, 1.0e13, 1.0e14, 1.0e15, 1.0e16, 1.0e17, 1.0e18, 1.0e19, 1.0e20, 1.0e21, 1.0e22}
 
-  @type key_mode :: :strings | :copy | :atoms | :atoms! | (binary() -> term())
-  @type config :: {key_mode(), boolean(), :maps | :ordered_objects, :native | :decimals}
+  @type config :: OptionsHelpers.config()
 
   @compile {:inline,
             convert_key: 2,
             maybe_copy: 2,
+            enter_container: 1,
+            exit_container: 1,
             finish_obj: 3,
             finish_arr: 1,
             finish_key_slice: 8,
@@ -40,17 +43,7 @@ defmodule ExJSON.Parser.Options do
             ret_val: 6}
 
   @spec parse_opts!(keyword()) :: :default | config()
-  def parse_opts!(opts) when is_list(opts) do
-    unless Keyword.keyword?(opts) do
-      raise ArgumentError, "expected keyword list of decode options, got: #{inspect(opts)}"
-    end
-
-    parse_opts_loop(opts, :strings, :reference, :maps, :native)
-  end
-
-  def parse_opts!(opts) do
-    raise ArgumentError, "expected keyword list of decode options, got: #{inspect(opts)}"
-  end
+  defdelegate parse_opts!(opts), to: OptionsHelpers
 
   @spec decode(binary() | list() | bitstring(), config()) :: {:ok, term()} | {:error, term()}
   def decode(bin, cfg) when is_binary(bin) do
@@ -62,8 +55,8 @@ defmodule ExJSON.Parser.Options do
   end
 
   def decode(charlist, cfg) when is_list(charlist) do
-    case charlist_to_binary(charlist) do
-      {:ok, binary} -> binary |> decode(cfg) |> format_charlist_result()
+    case OptionsHelpers.charlist_to_binary(charlist) do
+      {:ok, binary} -> binary |> decode(cfg) |> OptionsHelpers.format_charlist_result()
       :error -> {:error, {:unexpected_token, charlist}}
     end
   end
@@ -94,10 +87,20 @@ defmodule ExJSON.Parser.Options do
       raise UnexpectedTokenError,
         token: tok,
         position: UnexpectedTokenError.token_position(bin, tok)
+
+    :throw, {:duplicate_key, key} ->
+      raise DecoderError,
+        reason: {:duplicate_key, key},
+        message: "Invalid JSON - duplicate key #{inspect(key)}"
+
+    :throw, {:max_depth_exceeded, limit} ->
+      raise DecoderError,
+        reason: {:max_depth_exceeded, limit},
+        message: "Invalid JSON - maximum nesting depth #{limit} exceeded"
   end
 
   def decode!(charlist, cfg) when is_list(charlist) do
-    case charlist_to_binary(charlist) do
+    case OptionsHelpers.charlist_to_binary(charlist) do
       {:ok, binary} -> decode_charlist!(binary, cfg)
       :error -> raise UnexpectedTokenError, token: charlist
     end
@@ -113,72 +116,6 @@ defmodule ExJSON.Parser.Options do
       reraise %{e | token: tok_out}, __STACKTRACE__
   end
 
-  defp parse_opts_loop([{:keys, mode} | rest], _k, s, o, f)
-       when mode in [:strings, :copy, :atoms, :atoms!] or is_function(mode, 1),
-       do: parse_opts_loop(rest, mode, s, o, f)
-
-  defp parse_opts_loop([{:keys, other} | _], _k, _s, _o, _f) do
-    raise ArgumentError,
-          "invalid :keys option: #{inspect(other)} " <>
-            "(expected :strings, :copy, :atoms, :atoms!, or a 1-arity function)"
-  end
-
-  defp parse_opts_loop([{:strings, mode} | rest], k, _s, o, f) when mode in [:reference, :copy],
-    do: parse_opts_loop(rest, k, mode, o, f)
-
-  defp parse_opts_loop([{:strings, other} | _], _k, _s, _o, _f) do
-    raise ArgumentError,
-          "invalid :strings option: #{inspect(other)} (expected :reference or :copy)"
-  end
-
-  defp parse_opts_loop([{:objects, mode} | rest], k, s, _o, f)
-       when mode in [:maps, :ordered_objects],
-       do: parse_opts_loop(rest, k, s, mode, f)
-
-  defp parse_opts_loop([{:objects, other} | _], _k, _s, _o, _f) do
-    raise ArgumentError,
-          "invalid :objects option: #{inspect(other)} (expected :maps or :ordered_objects)"
-  end
-
-  defp parse_opts_loop([{:floats, :native} | rest], k, s, o, _f),
-    do: parse_opts_loop(rest, k, s, o, :native)
-
-  defp parse_opts_loop([{:floats, :decimals} | rest], k, s, o, _f) do
-    ensure_decimal_available!()
-    parse_opts_loop(rest, k, s, o, :decimals)
-  end
-
-  defp parse_opts_loop([{:floats, other} | _], _k, _s, _o, _f) do
-    raise ArgumentError,
-          "invalid :floats option: #{inspect(other)} (expected :native or :decimals)"
-  end
-
-  defp parse_opts_loop([{key, _} | _], _k, _s, _o, _f),
-    do: raise(ArgumentError, "unknown decode option: #{inspect(key)}")
-
-  defp parse_opts_loop([], :strings, :reference, :maps, :native), do: :default
-
-  defp parse_opts_loop([], keys, strings, objects, floats) do
-    copy? = strings == :copy
-    {normalize_key_mode(keys, copy?), copy?, objects, floats}
-  end
-
-  if Code.ensure_loaded?(Decimal) do
-    defp ensure_decimal_available!, do: :ok
-  else
-    defp ensure_decimal_available! do
-      raise ArgumentError, "decimal library not found, :decimals option not available"
-    end
-  end
-
-  defp normalize_key_mode(:strings, false), do: :strings
-  defp normalize_key_mode(:strings, true), do: :copy
-  defp normalize_key_mode(:copy, _copy?), do: :copy
-  defp normalize_key_mode(:atoms, _copy?), do: :atoms
-  defp normalize_key_mode(:atoms!, _copy?), do: :atoms!
-  defp normalize_key_mode(fun, false), do: fun
-  defp normalize_key_mode(fun, true), do: fn key -> fun.(:binary.copy(key)) end
-
   defp convert_key(str, :strings), do: str
   defp convert_key(str, :copy), do: :binary.copy(str)
   defp convert_key(str, :atoms), do: :erlang.binary_to_atom(str, :utf8)
@@ -187,6 +124,13 @@ defmodule ExJSON.Parser.Options do
 
   defp maybe_copy(str, false), do: str
   defp maybe_copy(str, true), do: :binary.copy(str)
+
+  defp enter_container({_k, _c, _o, _f, :infinity} = cfg), do: cfg
+  defp enter_container({_k, _c, _o, _f, {0, limit}}), do: throw({:max_depth_exceeded, limit})
+  defp enter_container({k, c, o, f, {rem, limit}}), do: {k, c, o, f, {rem - 1, limit}}
+
+  defp exit_container({_k, _c, _o, _f, :infinity} = cfg), do: cfg
+  defp exit_container({k, c, o, f, {rem, limit}}), do: {k, c, o, f, {rem + 1, limit}}
 
   defp finish_decode(<<>>, val), do: {:ok, val}
   defp finish_decode(other, _val), do: {:error, {:unexpected_token, other}}
@@ -218,8 +162,13 @@ defmodule ExJSON.Parser.Options do
 
   # Value dispatcher
   defp parse_val(<<?", r::binary>>, o, p, st, cfg), do: scan_str(r, o, p + 1, 0, st, cfg)
-  defp parse_val(<<?{, r::binary>>, o, p, st, cfg), do: obj_start(r, o, p + 1, st, cfg)
-  defp parse_val(<<?[, r::binary>>, o, p, st, cfg), do: arr_start(r, o, p + 1, st, cfg)
+
+  defp parse_val(<<?{, r::binary>>, o, p, st, cfg),
+    do: obj_start(r, o, p + 1, st, enter_container(cfg))
+
+  defp parse_val(<<?[, r::binary>>, o, p, st, cfg),
+    do: arr_start(r, o, p + 1, st, enter_container(cfg))
+
   defp parse_val(<<"true", r::binary>>, o, p, st, cfg), do: ret_val(r, true, o, p + 4, st, cfg)
   defp parse_val(<<"false", r::binary>>, o, p, st, cfg), do: ret_val(r, false, o, p + 5, st, cfg)
   defp parse_val(<<"null", r::binary>>, o, p, st, cfg), do: ret_val(r, nil, o, p + 4, st, cfg)
@@ -229,20 +178,21 @@ defmodule ExJSON.Parser.Options do
 
   defp parse_val(<<?0, r::binary>>, o, p, st, cfg), do: parse_zero(r, o, p, st, cfg)
 
-  defp parse_val(<<?-, ?0, r::binary>>, o, p, st, {_k, _c, _o, :native} = cfg) do
+  defp parse_val(<<?-, ?0, r::binary>>, o, p, st, {_k, _c, _o, :native, _d} = cfg) do
     {val, after_num, next_p} = NumberParser.parse_neg_zero(r, o, p)
     ret_val_bin(after_num, val, o, next_p, st, cfg)
   end
 
-  defp parse_val(<<?-, d, r::binary>>, o, p, st, {_k, _c, _o, :native} = cfg) when d in ?1..?9 do
+  defp parse_val(<<?-, d, r::binary>>, o, p, st, {_k, _c, _o, :native, _d} = cfg)
+       when d in ?1..?9 do
     {val, after_num, next_p} = NumberParser.parse_neg_int(r, d - ?0, o, p, 2)
     ret_val_bin(after_num, val, o, next_p, st, cfg)
   end
 
-  defp parse_val(<<?-, ?0, r::binary>>, o, p, st, {_k, _c, _o, :decimals} = cfg),
+  defp parse_val(<<?-, ?0, r::binary>>, o, p, st, {_k, _c, _o, :decimals, _d} = cfg),
     do: parse_neg_dec_zero(r, o, p, st, cfg)
 
-  defp parse_val(<<?-, d, r::binary>>, o, p, st, {_k, _c, _o, :decimals} = cfg)
+  defp parse_val(<<?-, d, r::binary>>, o, p, st, {_k, _c, _o, :decimals, _d} = cfg)
        when d in ?1..?9,
        do: parse_neg_dec_int(r, d - ?0, 2, o, p, st, cfg)
 
@@ -259,11 +209,12 @@ defmodule ExJSON.Parser.Options do
   # Objects
   defp obj_start(<<?", r::binary>>, o, p, st, cfg), do: scan_key(r, o, p + 1, 0, [], 0, st, cfg)
 
-  defp obj_start(<<?}, r::binary>>, o, p, st, {_k, _c, :maps, _f} = cfg),
-    do: ret_val(r, %{}, o, p + 1, st, cfg)
+  defp obj_start(<<?}, r::binary>>, o, p, st, {_k, _c, objs, _f, _d} = cfg)
+       when objs in [:maps, :maps_first, :maps_error],
+       do: ret_val(r, %{}, o, p + 1, st, exit_container(cfg))
 
-  defp obj_start(<<?}, r::binary>>, o, p, st, {_k, _c, :ordered_objects, _f} = cfg),
-    do: ret_val(r, %OrderedObject{values: []}, o, p + 1, st, cfg)
+  defp obj_start(<<?}, r::binary>>, o, p, st, cfg),
+    do: ret_val(r, %OrderedObject{values: []}, o, p + 1, st, exit_container(cfg))
 
   defp obj_start(<<"\n    ", r::binary>>, o, p, st, cfg), do: obj_start(r, o, p + 5, st, cfg)
   defp obj_start(<<"\n  ", r::binary>>, o, p, st, cfg), do: obj_start(r, o, p + 3, st, cfg)
@@ -321,8 +272,8 @@ defmodule ExJSON.Parser.Options do
   defp obj_next(<<?,, r::binary>>, o, p, a, n, st, cfg),
     do: obj_next_key(r, o, p + 1, a, n, st, cfg)
 
-  defp obj_next(<<?}, r::binary>>, o, p, a, n, st, {_k, _c, objs, _f} = cfg),
-    do: ret_val(r, finish_obj(a, n, objs), o, p + 1, st, cfg)
+  defp obj_next(<<?}, r::binary>>, o, p, a, n, st, {_k, _c, objs, _f, _d} = cfg),
+    do: ret_val(r, finish_obj(a, n, objs), o, p + 1, st, exit_container(cfg))
 
   defp obj_next(<<"\n    ", r::binary>>, o, p, a, n, st, cfg),
     do: obj_next(r, o, p + 5, a, n, st, cfg)
@@ -347,12 +298,43 @@ defmodule ExJSON.Parser.Options do
     if map_size(map) == n, do: map, else: :maps.from_list(:lists.reverse(a))
   end
 
+  defp finish_obj(a, _n, :maps_first), do: :maps.from_list(a)
+
+  defp finish_obj(a, n, :maps_error) do
+    map = :maps.from_list(a)
+
+    if map_size(map) == n,
+      do: map,
+      else: throw({:duplicate_key, OptionsHelpers.find_duplicate_key(a)})
+  end
+
   defp finish_obj(a, _n, :ordered_objects), do: %OrderedObject{values: :lists.reverse(a)}
 
+  defp finish_obj(a, n, :ordered_first) do
+    if map_size(:maps.from_list(a)) == n do
+      %OrderedObject{values: :lists.reverse(a)}
+    else
+      %OrderedObject{values: OptionsHelpers.dedup_first(a)}
+    end
+  end
+
+  defp finish_obj(a, n, :ordered_error) do
+    if map_size(:maps.from_list(a)) == n do
+      %OrderedObject{values: :lists.reverse(a)}
+    else
+      throw({:duplicate_key, OptionsHelpers.find_duplicate_key(a)})
+    end
+  end
+
   # Arrays
-  defp arr_start(<<?], r::binary>>, o, p, st, cfg), do: ret_val(r, [], o, p + 1, st, cfg)
+  defp arr_start(<<?], r::binary>>, o, p, st, cfg),
+    do: ret_val(r, [], o, p + 1, st, exit_container(cfg))
+
   defp arr_start(<<?", r::binary>>, o, p, st, cfg), do: scan_str(r, o, p + 1, 0, [[] | st], cfg)
-  defp arr_start(<<?{, r::binary>>, o, p, st, cfg), do: obj_start(r, o, p + 1, [[] | st], cfg)
+
+  defp arr_start(<<?{, r::binary>>, o, p, st, cfg),
+    do: obj_start(r, o, p + 1, [[] | st], enter_container(cfg))
+
   defp arr_start(<<"\n    ", r::binary>>, o, p, st, cfg), do: arr_start(r, o, p + 5, st, cfg)
   defp arr_start(<<"\n  ", r::binary>>, o, p, st, cfg), do: arr_start(r, o, p + 3, st, cfg)
   defp arr_start(<<"    ", r::binary>>, o, p, st, cfg), do: arr_start(r, o, p + 4, st, cfg)
@@ -366,7 +348,7 @@ defmodule ExJSON.Parser.Options do
   defp arr_next(<<?,, r::binary>>, o, p, a, st, cfg), do: parse_val(r, o, p + 1, [a | st], cfg)
 
   defp arr_next(<<?], r::binary>>, o, p, a, st, cfg),
-    do: ret_val(r, finish_arr(a), o, p + 1, st, cfg)
+    do: ret_val(r, finish_arr(a), o, p + 1, st, exit_container(cfg))
 
   defp arr_next(<<"\n    ", r::binary>>, o, p, a, st, cfg), do: arr_next(r, o, p + 5, a, st, cfg)
   defp arr_next(<<"\n  ", r::binary>>, o, p, a, st, cfg), do: arr_next(r, o, p + 3, a, st, cfg)
@@ -403,15 +385,15 @@ defmodule ExJSON.Parser.Options do
 
   defp scan_key(b, o, s, l, a, n, st, cfg), do: scan_key_tail(b, o, s, l, a, n, st, cfg)
 
-  defp finish_key_slice(r, o, s, l, a, n, st, {km, _c, _o, _f} = cfg) do
+  defp finish_key_slice(r, o, s, l, a, n, st, {km, _c, _o, _f, _d} = cfg) do
     parse_colon(r, o, s + l + 1, convert_key(binary_part(o, s, l), km), a, n, st, cfg)
   end
 
-  defp scan_key_tail(<<?", r::binary>>, o, s, l, a, n, st, {km, _c, _o, _f} = cfg) do
+  defp scan_key_tail(<<?", r::binary>>, o, s, l, a, n, st, {km, _c, _o, _f, _d} = cfg) do
     parse_colon(r, o, s + l + 1, convert_key(binary_part(o, s, l), km), a, n, st, cfg)
   end
 
-  defp scan_key_tail(<<?\\, r::binary>>, o, s, l, a, n, st, {km, _c, _o, _f} = cfg) do
+  defp scan_key_tail(<<?\\, r::binary>>, o, s, l, a, n, st, {km, _c, _o, _f, _d} = cfg) do
     {raw, after_str, next_p} = StringParser.scan_escaped(r, o, s, l)
     parse_colon_bin(after_str, o, next_p, convert_key(raw, km), a, n, st, cfg)
   end
@@ -419,7 +401,7 @@ defmodule ExJSON.Parser.Options do
   defp scan_key_tail(<<c, r::binary>>, o, s, l, a, n, st, cfg) when c >= 0x20 and c < 0x80,
     do: scan_key_tail(r, o, s, l + 1, a, n, st, cfg)
 
-  defp scan_key_tail(<<c, _::binary>> = b, o, s, l, a, n, st, {km, _c, _o, _f} = cfg)
+  defp scan_key_tail(<<c, _::binary>> = b, o, s, l, a, n, st, {km, _c, _o, _f, _d} = cfg)
        when c >= 0x80 do
     {raw, after_str, next_p} = StringParser.scan_utf8(b, o, s, l)
     parse_colon_bin(after_str, o, next_p, convert_key(raw, km), a, n, st, cfg)
@@ -455,13 +437,13 @@ defmodule ExJSON.Parser.Options do
 
   defp scan_str(b, o, s, l, st, cfg), do: scan_str_tail(b, o, s, l, st, cfg)
 
-  defp finish_str_slice(r, o, s, l, [], {_km, copy?, _o, _f}),
+  defp finish_str_slice(r, o, s, l, [], {_km, copy?, _o, _f, _d}),
     do: {maybe_copy(binary_part(o, s, l), copy?), r, s + l + 1}
 
-  defp finish_str_slice(r, o, s, l, [a | st], {_km, copy?, _o, _f} = cfg) when is_list(a),
+  defp finish_str_slice(r, o, s, l, [a | st], {_km, copy?, _o, _f, _d} = cfg) when is_list(a),
     do: arr_next(r, o, s + l + 1, [maybe_copy(binary_part(o, s, l), copy?) | a], st, cfg)
 
-  defp finish_str_slice(r, o, s, l, [n, k, a | st], {_km, copy?, _o, _f} = cfg) do
+  defp finish_str_slice(r, o, s, l, [n, k, a | st], {_km, copy?, _o, _f, _d} = cfg) do
     obj_next(
       r,
       o,
@@ -477,14 +459,14 @@ defmodule ExJSON.Parser.Options do
        when c >= 0x20 and c < 0x80 and c != ?" and c != ?\\,
        do: scan_str_tail(r, o, s, l + 1, st, cfg)
 
-  defp scan_str_tail(<<?", r::binary>>, o, s, l, st, {_km, copy?, _o, _f} = cfg) do
+  defp scan_str_tail(<<?", r::binary>>, o, s, l, st, {_km, copy?, _o, _f, _d} = cfg) do
     ret_val(r, maybe_copy(binary_part(o, s, l), copy?), o, s + l + 1, st, cfg)
   end
 
   defp scan_str_tail(<<?\\, r::binary>>, o, s, l, st, cfg),
     do: scan_str_bs(r, o, s, l, st, cfg)
 
-  defp scan_str_tail(<<c, _::binary>> = b, o, s, l, st, {_km, copy?, _o, _f} = cfg)
+  defp scan_str_tail(<<c, _::binary>> = b, o, s, l, st, {_km, copy?, _o, _f, _d} = cfg)
        when c >= 0x80 do
     {raw, after_str, next_p} = StringParser.scan_utf8(b, o, s, l)
     ret_val_bin(after_str, maybe_copy(raw, copy?), o, next_p, st, cfg)
@@ -529,7 +511,7 @@ defmodule ExJSON.Parser.Options do
        when s < @seg_limit and l < @seg_limit,
        do: scan_str_esc(r, o, (s + l + 2) <<< 27, s <<< 31 ||| l <<< 4 ||| 7, st, cfg)
 
-  defp scan_str_bs(r, o, s, l, st, {_km, copy?, _o, _f} = cfg) do
+  defp scan_str_bs(r, o, s, l, st, {_km, copy?, _o, _f, _d} = cfg) do
     {raw, after_str, next_p} = StringParser.scan_escaped(r, o, s, l)
     ret_val_bin(after_str, maybe_copy(raw, copy?), o, next_p, st, cfg)
   end
@@ -570,7 +552,7 @@ defmodule ExJSON.Parser.Options do
   defp scan_str_esc_tail(<<?\\, r::binary>>, o, sl, segs, st, cfg),
     do: scan_str_esc_bs(r, o, segs, sl, st, cfg)
 
-  defp scan_str_esc_tail(<<c, _::binary>> = b, o, sl, segs, st, {_km, copy?, _o, _f} = cfg)
+  defp scan_str_esc_tail(<<c, _::binary>> = b, o, sl, segs, st, {_km, copy?, _o, _f, _d} = cfg)
        when c >= 0x80 do
     s = sl >>> 27
     l = sl &&& @seg_mask27
@@ -611,7 +593,7 @@ defmodule ExJSON.Parser.Options do
   defp scan_str_esc_bs(<<?f, r::binary>>, o, segs, sl, st, cfg),
     do: push_str_seg(r, o, sl, 7, segs, st, cfg)
 
-  defp scan_str_esc_bs(r, o, segs, sl, st, {_km, copy?, _o, _f} = cfg) do
+  defp scan_str_esc_bs(r, o, segs, sl, st, {_km, copy?, _o, _f, _d} = cfg) do
     s = sl >>> 27
     l = sl &&& @seg_mask27
 
@@ -650,7 +632,7 @@ defmodule ExJSON.Parser.Options do
   defp overflow_str_seg(r, o, s, l, adv, idx, segs, {st, cfg}) do
     acc = <<build_str_segs(segs, o, s, l)::binary, elem(@seg_esc_lit, idx)::binary>>
     {raw, after_str, next_p} = StringParser.scan_escaped_scan(r, o, s + l + adv, acc)
-    {_km, copy?, _o, _f} = cfg
+    {_km, copy?, _o, _f, _d} = cfg
     ret_val_bin(after_str, maybe_copy(raw, copy?), o, next_p, st, cfg)
   end
 
@@ -666,12 +648,12 @@ defmodule ExJSON.Parser.Options do
          segs,
          sl,
          [n, k, a | st],
-         {_k, _c, objs, _f} = cfg
+         {_k, _c, objs, _f, _d} = cfg
        ) do
     s = sl >>> 27
     l = sl &&& @seg_mask27
     val = finish_obj([{k, build_str_segs(segs, o, s, l)} | a], n + 1, objs)
-    ret_val(r, val, o, s + l + 2, st, cfg)
+    ret_val(r, val, o, s + l + 2, st, exit_container(cfg))
   end
 
   defp finish_str_segs_sl(r, o, segs, sl, st, cfg) do
@@ -704,18 +686,21 @@ defmodule ExJSON.Parser.Options do
   end
 
   # Numbers (:native and :decimals with fast direct %Decimal{} construction)
-  defp parse_zero(<<e, r::binary>>, o, p, st, {_k, _c, _o, :native} = cfg) when e in [?e, ?E] do
+  defp parse_zero(<<e, r::binary>>, o, p, st, {_k, _c, _o, :native, _d} = cfg)
+       when e in [?e, ?E] do
     {val, after_num, next_p} = NumberParser.parse_int_exp(r, o, p, 1, e)
     ret_val_bin(after_num, val, o, next_p, st, cfg)
   end
 
-  defp parse_zero(<<?., d, r::binary>>, o, p, st, {_k, _c, _o, :native} = cfg) when d in ?0..?9,
-    do: parse_frac(r, d - ?0, 1, o, p, 3, st, cfg)
+  defp parse_zero(<<?., d, r::binary>>, o, p, st, {_k, _c, _o, :native, _d} = cfg)
+       when d in ?0..?9,
+       do: parse_frac(r, d - ?0, 1, o, p, 3, st, cfg)
 
-  defp parse_zero(<<e, r::binary>>, o, p, st, {_k, _c, _o, :decimals} = cfg) when e in [?e, ?E],
-    do: parse_dec_exp_sign(r, o, p, 2, st, cfg)
+  defp parse_zero(<<e, r::binary>>, o, p, st, {_k, _c, _o, :decimals, _d} = cfg)
+       when e in [?e, ?E],
+       do: parse_dec_exp_sign(r, o, p, 2, st, cfg)
 
-  defp parse_zero(<<?., d, r::binary>>, o, p, st, {_k, _c, _o, :decimals} = cfg)
+  defp parse_zero(<<?., d, r::binary>>, o, p, st, {_k, _c, _o, :decimals, _d} = cfg)
        when d in ?0..?9,
        do: parse_dec_frac_fast(r, d - ?0, 1, o, p, 3, st, cfg)
 
@@ -724,41 +709,41 @@ defmodule ExJSON.Parser.Options do
   defp parse_pos_int(<<d, r::binary>>, acc, l, o, s, st, cfg) when d in ?0..?9 and l < 18,
     do: parse_pos_int(r, acc * 10 + (d - ?0), l + 1, o, s, st, cfg)
 
-  defp parse_pos_int(<<d, r::binary>>, _acc, l, o, s, st, {_k, _c, _o, :native} = cfg)
+  defp parse_pos_int(<<d, r::binary>>, _acc, l, o, s, st, {_k, _c, _o, :native, _d} = cfg)
        when d in ?0..?9 do
     {val, after_num, next_p} = NumberParser.parse_big_int(r, o, s, l + 1)
     ret_val_bin(after_num, val, o, next_p, st, cfg)
   end
 
-  defp parse_pos_int(<<d, r::binary>>, _acc, l, o, s, st, {_k, _c, _o, :decimals} = cfg)
+  defp parse_pos_int(<<d, r::binary>>, _acc, l, o, s, st, {_k, _c, _o, :decimals, _d} = cfg)
        when d in ?0..?9,
        do: parse_dec_int(r, o, s, l + 1, st, cfg)
 
-  defp parse_pos_int(<<e, r::binary>>, _acc, l, o, s, st, {_k, _c, _o, :native} = cfg)
+  defp parse_pos_int(<<e, r::binary>>, _acc, l, o, s, st, {_k, _c, _o, :native, _d} = cfg)
        when e in [?e, ?E] do
     {val, after_num, next_p} = NumberParser.parse_int_exp(r, o, s, l, e)
     ret_val_bin(after_num, val, o, next_p, st, cfg)
   end
 
-  defp parse_pos_int(<<?., d, r::binary>>, acc, l, o, s, st, {_k, _c, _o, :native} = cfg)
+  defp parse_pos_int(<<?., d, r::binary>>, acc, l, o, s, st, {_k, _c, _o, :native, _d} = cfg)
        when d in ?0..?9 and acc <= 900_719_925_474_099,
        do: parse_frac(r, acc * 10 + (d - ?0), 1, o, s, l + 2, st, cfg)
 
-  defp parse_pos_int(<<?., d, r::binary>>, _acc, l, o, s, st, {_k, _c, _o, :native} = cfg)
+  defp parse_pos_int(<<?., d, r::binary>>, _acc, l, o, s, st, {_k, _c, _o, :native, _d} = cfg)
        when d in ?0..?9 do
     {val, after_num, next_p} = NumberParser.parse_frac(r, o, s, l + 2)
     ret_val_bin(after_num, val, o, next_p, st, cfg)
   end
 
-  defp parse_pos_int(<<e, r::binary>>, _acc, l, o, s, st, {_k, _c, _o, :decimals} = cfg)
+  defp parse_pos_int(<<e, r::binary>>, _acc, l, o, s, st, {_k, _c, _o, :decimals, _d} = cfg)
        when e in [?e, ?E],
        do: parse_dec_exp_sign(r, o, s, l + 1, st, cfg)
 
-  defp parse_pos_int(<<?., d, r::binary>>, acc, l, o, s, st, {_k, _c, _o, :decimals} = cfg)
+  defp parse_pos_int(<<?., d, r::binary>>, acc, l, o, s, st, {_k, _c, _o, :decimals, _d} = cfg)
        when d in ?0..?9 and l < 17,
        do: parse_dec_frac_fast(r, acc * 10 + (d - ?0), 1, o, s, l + 2, st, cfg)
 
-  defp parse_pos_int(<<?., d, r::binary>>, _acc, l, o, s, st, {_k, _c, _o, :decimals} = cfg)
+  defp parse_pos_int(<<?., d, r::binary>>, _acc, l, o, s, st, {_k, _c, _o, :decimals, _d} = cfg)
        when d in ?0..?9,
        do: parse_dec_frac(r, o, s, l + 2, st, cfg)
 
@@ -890,18 +875,4 @@ defmodule ExJSON.Parser.Options do
     do: skip_trailing_ws(r)
 
   defp skip_trailing_ws(rest), do: rest
-
-  defp format_charlist_result({:error, {:unexpected_token, bin}}) when is_binary(bin),
-    do: {:error, {:unexpected_token, to_charlist(bin)}}
-
-  defp format_charlist_result(other), do: other
-
-  defp charlist_to_binary(charlist) do
-    case :unicode.characters_to_binary(charlist) do
-      bin when is_binary(bin) -> {:ok, bin}
-      _ -> :error
-    end
-  rescue
-    ArgumentError -> :error
-  end
 end

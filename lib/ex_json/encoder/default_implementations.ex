@@ -159,10 +159,41 @@ defimpl ExJSON.Encoder, for: Any do
   end
 
   @doc """
-  Raises `Protocol.UndefinedError` for structs and other terms without an explicit
-  or derived `ExJSON.Encoder` implementation.
+  Encodes Elixir 1.18+ structs that explicitly implement `JSON.Encoder`, and raises
+  `Protocol.UndefinedError` for structs and other terms without an explicit or derived
+  `ExJSON.Encoder` (or `JSON.Encoder`) implementation.
   """
-  def encode(%_{} = struct) do
+  if Code.ensure_loaded?(JSON.Encoder) do
+    def encode(%_{} = struct) do
+      case JSON.Encoder.impl_for(struct) do
+        nil ->
+          raise_struct_undefined!(struct)
+
+        _impl ->
+          cc = ExJSON.Encoder.Helpers.check_pattern()
+
+          io =
+            JSON.Encoder.encode(struct, fn val, _enc ->
+              ExJSON.Encoder.Helpers.encode_iodata(val, cc)
+            end)
+
+          {:ok, ExJSON.Encoder.Helpers.validate_custom_utf8_iodata!(io)}
+      end
+    catch
+      :throw, {:ex_json_encode_error, reason} -> {:error, reason}
+    end
+  else
+    def encode(%_{} = struct), do: raise_struct_undefined!(struct)
+  end
+
+  def encode(value) do
+    raise Protocol.UndefinedError,
+      protocol: @protocol,
+      value: value,
+      description: "ExJSON.Encoder protocol must always be explicitly implemented"
+  end
+
+  defp raise_struct_undefined!(struct) do
     raise Protocol.UndefinedError,
       protocol: @protocol,
       value: struct,
@@ -188,13 +219,6 @@ defimpl ExJSON.Encoder, for: Any do
           Protocol.derive(ExJSON.Encoder, NameOfTheStruct, only: [...])
           Protocol.derive(ExJSON.Encoder, NameOfTheStruct)
       """
-  end
-
-  def encode(value) do
-    raise Protocol.UndefinedError,
-      protocol: @protocol,
-      value: value,
-      description: "ExJSON.Encoder protocol must always be explicitly implemented"
   end
 
   @doc """

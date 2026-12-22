@@ -220,6 +220,113 @@ defmodule ExJSON.DecodeOptionsTest do
     end
   end
 
+  describe "decode/2 :duplicate_keys and :max_depth guards" do
+    test "handles duplicate_keys :last, :first, and :error across maps, OrderedObject, and key transforms" do
+      dup_json = ~S({"a":1,"b":2,"a":3,"nested":{"x":10,"x":20}})
+
+      assert ExJSON.decode!(dup_json, duplicate_keys: :last) == %{
+               "a" => 3,
+               "b" => 2,
+               "nested" => %{"x" => 20}
+             }
+
+      assert ExJSON.decode!(dup_json, duplicate_keys: :first) == %{
+               "a" => 1,
+               "b" => 2,
+               "nested" => %{"x" => 10}
+             }
+
+      assert ExJSON.decode!(dup_json, duplicate_keys: :first) == Jason.decode!(dup_json)
+
+      assert {:error, {:duplicate_key, "a"}} =
+               ExJSON.decode(~S({"a":1,"b":2,"a":3}), duplicate_keys: :error)
+
+      assert {:error, {:duplicate_key, "x"}} = ExJSON.decode(dup_json, duplicate_keys: :error)
+
+      err =
+        assert_raise ExJSON.Decoder.Error, ~r/duplicate key "a"/, fn ->
+          ExJSON.decode!(~S({"a":1,"b":2,"a":3}), duplicate_keys: :error)
+        end
+
+      assert err.reason == {:duplicate_key, "a"}
+
+      # Escaped key colliding with plain key
+      assert {:error, {:duplicate_key, "a"}} =
+               ExJSON.decode(~S({"a":1,"\u0061":2}), duplicate_keys: :error)
+
+      # Key transform introducing a collision
+      assert {:error, {:duplicate_key, "k"}} =
+               ExJSON.decode(~S({"K":1,"k":2}),
+                 keys: &String.downcase/1,
+                 duplicate_keys: :error
+               )
+
+      assert ExJSON.decode!(~S({"a":1,"b":2}), duplicate_keys: :error) == %{"a" => 1, "b" => 2}
+
+      # OrderedObject behavior with duplicate_keys
+      assert ExJSON.decode!(dup_json, objects: :ordered_objects, duplicate_keys: :first) ==
+               ExJSON.OrderedObject.new([
+                 {"a", 1},
+                 {"b", 2},
+                 {"nested", ExJSON.OrderedObject.new([{"x", 10}])}
+               ])
+
+      assert {:error, {:duplicate_key, "a"}} =
+               ExJSON.decode(~S({"a":1,"b":2,"a":3}),
+                 objects: :ordered_objects,
+                 duplicate_keys: :error
+               )
+
+      assert ExJSON.decode!(~S({"a":1,"b":2}),
+               objects: :ordered_objects,
+               duplicate_keys: :error
+             ) == ExJSON.OrderedObject.new([{"a", 1}, {"b", 2}])
+
+      # Charlist input preserves duplicate_keys error
+      assert {:error, {:duplicate_key, "a"}} =
+               ExJSON.decode(~c"{\"a\":1,\"a\":2}", duplicate_keys: :error)
+    end
+
+    test "enforces O(1) max_depth across nested objects, arrays, siblings, and escaped strings" do
+      # Scalars have depth 0
+      for scalar <- ["42", ~S("hi"), "true", "false", "null"] do
+        assert {:ok, _} = ExJSON.decode(scalar, max_depth: 1)
+      end
+
+      # Depth 1 containers succeed at max_depth: 1
+      for depth1 <- ["{}", "[]", ~S({"a":1,"b":"x\/y"}), ~S([1,"a",true])] do
+        assert {:ok, _} = ExJSON.decode(depth1, max_depth: 1)
+      end
+
+      # Depth 2 containers fail at max_depth: 1
+      for depth2 <- [~S({"a":{}}), "[[]]", "[{}]", ~S({"a":[]})] do
+        assert {:error, {:max_depth_exceeded, 1}} = ExJSON.decode(depth2, max_depth: 1)
+
+        err =
+          assert_raise ExJSON.Decoder.Error, ~r/maximum nesting depth 1 exceeded/, fn ->
+            ExJSON.decode!(depth2, max_depth: 1)
+          end
+
+        assert err.reason == {:max_depth_exceeded, 1}
+      end
+
+      # Sibling containers decrement depth cleanly on close (including escaped-string final values)
+      siblings = ~S([{"a":"x\/y"},{"b":"z\/w"},[1,2],{},[]])
+      assert {:ok, decoded} = ExJSON.decode(siblings, max_depth: 2)
+      assert length(decoded) == 5
+      assert {:error, {:max_depth_exceeded, 1}} = ExJSON.decode(siblings, max_depth: 1)
+
+      assert {:error, {:max_depth_exceeded, 2}} = ExJSON.decode(~S([{"a":[1]}]), max_depth: 2)
+      assert ExJSON.decode!(~S([{"a":[1]}]), max_depth: 3) == [%{"a" => [1]}]
+
+      # Deep nesting boundary
+      deep = String.duplicate("[", 200) <> "1" <> String.duplicate("]", 200)
+      assert {:ok, _} = ExJSON.decode(deep, max_depth: 200)
+      assert {:error, {:max_depth_exceeded, 199}} = ExJSON.decode(deep, max_depth: 199)
+      assert {:ok, _} = ExJSON.decode(deep, max_depth: :infinity)
+    end
+  end
+
   describe "decode/2 option validation" do
     test "raises ArgumentError on unknown or invalid options" do
       for opts <- [
@@ -227,6 +334,10 @@ defmodule ExJSON.DecodeOptionsTest do
             [keys: 123],
             [keys: fn a, b -> {a, b} end],
             [strings: :bogus],
+            [duplicate_keys: :bogus],
+            [max_depth: 0],
+            [max_depth: -5],
+            [max_depth: :bogus],
             [unknown: true],
             [:atoms],
             :not_a_list

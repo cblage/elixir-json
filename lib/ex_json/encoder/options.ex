@@ -71,50 +71,61 @@ defmodule ExJSON.Encoder.Options do
       raise ArgumentError, "expected keyword list of encode options, got: #{inspect(opts)}"
     end
 
-    parse_opts_loop(opts, :json, :naive, false)
+    parse_opts_loop(opts, :json, :naive, false, false)
   end
 
   defp parse_opts!(opts) do
     raise ArgumentError, "expected keyword list of encode options, got: #{inspect(opts)}"
   end
 
-  defp parse_opts_loop([{:escape, mode} | rest], _escape, maps, pretty) do
-    parse_opts_loop(rest, normalize_escape!(mode), maps, pretty)
+  defp parse_opts_loop([{:escape, mode} | rest], _escape, maps, pretty, sort_keys) do
+    parse_opts_loop(rest, normalize_escape!(mode), maps, pretty, sort_keys)
   end
 
-  defp parse_opts_loop([{:maps, mode} | rest], escape, _maps, pretty)
+  defp parse_opts_loop([{:maps, mode} | rest], escape, _maps, pretty, sort_keys)
        when mode in [:naive, :strict] do
-    parse_opts_loop(rest, escape, mode, pretty)
+    parse_opts_loop(rest, escape, mode, pretty, sort_keys)
   end
 
-  defp parse_opts_loop([{:maps, other} | _], _escape, _maps, _pretty) do
+  defp parse_opts_loop([{:maps, other} | _], _escape, _maps, _pretty, _sort_keys) do
     raise ArgumentError, "invalid :maps option: #{inspect(other)} (expected :naive or :strict)"
   end
 
-  defp parse_opts_loop([{:pretty, false} | rest], escape, maps, _pretty) do
-    parse_opts_loop(rest, escape, maps, false)
+  defp parse_opts_loop([{:pretty, false} | rest], escape, maps, _pretty, sort_keys) do
+    parse_opts_loop(rest, escape, maps, false, sort_keys)
   end
 
-  defp parse_opts_loop([{:pretty, true} | rest], escape, maps, _pretty) do
-    parse_opts_loop(rest, escape, maps, true)
+  defp parse_opts_loop([{:pretty, true} | rest], escape, maps, _pretty, sort_keys) do
+    parse_opts_loop(rest, escape, maps, true, sort_keys)
   end
 
-  defp parse_opts_loop([{:pretty, pretty_opts} | rest], escape, maps, _pretty)
+  defp parse_opts_loop([{:pretty, pretty_opts} | rest], escape, maps, _pretty, sort_keys)
        when is_list(pretty_opts) do
     Formatter.validate_pretty_opts!(pretty_opts)
-    parse_opts_loop(rest, escape, maps, pretty_opts)
+    parse_opts_loop(rest, escape, maps, pretty_opts, sort_keys)
   end
 
-  defp parse_opts_loop([{:pretty, other} | _], _escape, _maps, _pretty) do
+  defp parse_opts_loop([{:pretty, other} | _], _escape, _maps, _pretty, _sort_keys) do
     raise ArgumentError,
           "invalid :pretty option: #{inspect(other)} (expected boolean or keyword list)"
   end
 
-  defp parse_opts_loop([{key, _} | _], _escape, _maps, _pretty) do
+  defp parse_opts_loop([{:sort_keys, val} | rest], escape, maps, pretty, _sort_keys)
+       when is_boolean(val) do
+    parse_opts_loop(rest, escape, maps, pretty, val)
+  end
+
+  defp parse_opts_loop([{:sort_keys, other} | _], _escape, _maps, _pretty, _sort_keys) do
+    raise ArgumentError, "invalid :sort_keys option: #{inspect(other)} (expected boolean)"
+  end
+
+  defp parse_opts_loop([{key, _} | _], _escape, _maps, _pretty, _sort_keys) do
     raise ArgumentError, "unknown encode option: #{inspect(key)}"
   end
 
-  defp parse_opts_loop([], escape, maps, pretty), do: {escape, maps, pretty}
+  defp parse_opts_loop([], escape, maps, pretty, false), do: {escape, maps, pretty}
+  defp parse_opts_loop([], escape, :naive, pretty, true), do: {escape, :sorted_naive, pretty}
+  defp parse_opts_loop([], escape, :strict, pretty, true), do: {escape, :sorted_strict, pretty}
 
   defp normalize_escape!(:json), do: :json
   defp normalize_escape!(:html_safe), do: :html_safe
@@ -195,6 +206,14 @@ defmodule ExJSON.Encoder.Options do
     encode_map_strict(map, cfg)
   end
 
+  def encode_value(map, {_escape, :sorted_naive, _cc} = cfg) when is_map(map) do
+    encode_map_sorted(map, false, cfg)
+  end
+
+  def encode_value(map, {_escape, :sorted_strict, _cc} = cfg) when is_map(map) do
+    encode_map_sorted(map, true, cfg)
+  end
+
   def encode_value([], _cfg), do: "[]"
 
   def encode_value([head | tail], cfg)
@@ -232,7 +251,7 @@ defmodule ExJSON.Encoder.Options do
 
   def encode_value([{key, _} | _] = list, cfg) when is_atom(key) do
     if keyword_list?(list) do
-      encode_pairs(list, cfg)
+      encode_keyword_pairs(list, cfg)
     else
       encode_array(list, cfg)
     end
@@ -281,7 +300,66 @@ defmodule ExJSON.Encoder.Options do
   @doc false
   def encode_pairs([], _cfg), do: "{}"
   def encode_pairs(pairs, {_escape, :naive, _cc} = cfg), do: encode_pairs_naive(pairs, cfg)
+  def encode_pairs(pairs, {_escape, :sorted_naive, _cc} = cfg), do: encode_pairs_naive(pairs, cfg)
   def encode_pairs(pairs, {_escape, :strict, _cc} = cfg), do: encode_pairs_strict(pairs, cfg)
+
+  def encode_pairs(pairs, {_escape, :sorted_strict, _cc} = cfg),
+    do: encode_pairs_strict(pairs, cfg)
+
+  defp encode_keyword_pairs(pairs, {_escape, :sorted_naive, _cc} = cfg),
+    do: encode_sorted_raw_pairs(pairs, false, cfg)
+
+  defp encode_keyword_pairs(pairs, {_escape, :sorted_strict, _cc} = cfg),
+    do: encode_sorted_raw_pairs(pairs, true, cfg)
+
+  defp encode_keyword_pairs(pairs, cfg), do: encode_pairs(pairs, cfg)
+
+  defp encode_map_sorted(map, strict?, cfg) do
+    map
+    |> :maps.to_list()
+    |> encode_sorted_raw_pairs(strict?, cfg)
+  end
+
+  defp encode_sorted_raw_pairs(pairs, strict?, {escape, _maps, cc} = cfg) do
+    sorted = :lists.keysort(1, Enum.map(pairs, fn {k, v} -> {raw_key_bin(k), v} end))
+    encode_sorted_entries(sorted, strict?, escape, cc, cfg)
+  end
+
+  defp raw_key_bin(key) when is_binary(key), do: key
+  defp raw_key_bin(key) when is_atom(key), do: Atom.to_string(key)
+  defp raw_key_bin(key) when is_integer(key), do: Integer.to_string(key)
+  defp raw_key_bin(key), do: String.Chars.to_string(key)
+
+  defp encode_sorted_entries([{key, value}], _strict?, escape, cc, cfg) do
+    ["{\"" | encode_val_close(escape_inner(key, escape, cc), value, cfg)]
+  end
+
+  defp encode_sorted_entries([{key, value} | rest], strict?, escape, cc, cfg) do
+    escaped = escape_inner(key, escape, cc)
+    tail_io = encode_sorted_rest(rest, key, strict?, escape, cc, cfg)
+    ["{\"" | encode_val_comma(escaped, value, tail_io, cfg)]
+  end
+
+  defp encode_sorted_rest([{key, value}], prev_key, strict?, escape, cc, cfg) do
+    escaped = escape_inner(key, escape, cc)
+
+    if strict? and key == prev_key do
+      throw({:ex_json_encode_error, {:duplicate_key, strict_key_bin(escaped)}})
+    end
+
+    encode_val_close(escaped, value, cfg)
+  end
+
+  defp encode_sorted_rest([{key, value} | rest], prev_key, strict?, escape, cc, cfg) do
+    escaped = escape_inner(key, escape, cc)
+
+    if strict? and key == prev_key do
+      throw({:ex_json_encode_error, {:duplicate_key, strict_key_bin(escaped)}})
+    end
+
+    tail_io = encode_sorted_rest(rest, key, strict?, escape, cc, cfg)
+    encode_val_comma(escaped, value, tail_io, cfg)
+  end
 
   defp encode_map_naive(map, {escape, _maps, cc} = cfg) do
     {key, value, iter} = :maps.next(:maps.iterator(map))

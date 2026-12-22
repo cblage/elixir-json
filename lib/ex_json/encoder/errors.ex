@@ -1,8 +1,9 @@
 defmodule ExJSON.Decoder.Error do
   @moduledoc """
-  Thrown when an unknown decoder error happens
+  Thrown when a decoder semantic or unknown error happens (such as `:duplicate_key` or
+  `:max_depth_exceeded`).
   """
-  defexception message: "Invalid JSON - unknown error"
+  defexception message: "Invalid JSON - unknown error", reason: nil
 end
 
 defmodule ExJSON.Decoder.UnexpectedEndOfBufferError do
