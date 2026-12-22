@@ -611,7 +611,7 @@ defmodule RFC7159ComplianceTest do
     end
 
     test "decodes object and top-level escaped strings across all SWAR hit offsets and handoffs" do
-      # Exercise every escape code, \/\/ coalescing, and 1..8 segments (in-parser 1..4 + handoff 5+).
+      # Exercise every escape code, pairs of \/, and 1..8 escapes in one string.
       cases = [
         {~S({"v":"\/"}), %{"v" => "/"}},
         {~S({"v":"\/\/"}), %{"v" => "//"}},
@@ -645,7 +645,7 @@ defmodule RFC7159ComplianceTest do
         obj_end = ~s({"k":"#{s1}\\/#{s2}\\/#{s3}"})
         assert ExJSON.decode!(obj_end) == %{"k" => "#{s1}/#{s2}/#{s3}"}
 
-        # Trigger Parser.String scan_esc_ascii and post-ramp scan_esc_ascii7 exact SWAR jumps.
+        # A long plain part between two escapes
         ramp = String.duplicate("r", 28)
         top_json = ~s("#{s1}\\n#{s2}\\n#{ramp}#{s3}\\n#{s2}")
         assert ExJSON.decode!(top_json) == "#{s1}\n#{s2}\n#{ramp}#{s3}\n#{s2}"
@@ -654,7 +654,7 @@ defmodule RFC7159ComplianceTest do
         assert ExJSON.decode!(arr_json) == ["#{s1}/#{s2}/#{s3}"]
       end
 
-      # Handoff from 1..4 simple escapes to valid UTF-8, invalid UTF-8, \u, bad escape, control byte.
+      # 1..4 simple escapes, then valid UTF-8, invalid UTF-8, \u, bad escape, control byte.
       for seg_count <- 1..4 do
         prefix = String.duplicate("ab\\/", seg_count)
         expected_prefix = String.duplicate("ab/", seg_count)
@@ -692,8 +692,7 @@ defmodule RFC7159ComplianceTest do
     end
 
     test "decodes 1..18 batched simple escapes and mid-batch unicode, utf8, and error transitions" do
-      # Exact escape counts 1..18 cover 1..7 pending, 8-segment flush, 9..15, 16 double flush, 17..18
-      # across 0-byte, 1-byte, and multi-byte gaps and trailing slices.
+      # Escape counts 1..18 across 0-byte, 1-byte, and multi-byte gaps and trailing slices.
       escapes = [
         {"\\n\\n", "\n\n"},
         {"\\n", "\n"},
@@ -720,8 +719,8 @@ defmodule RFC7159ComplianceTest do
         assert ExJSON.decode!(~s({"k":"#{raw}"})) == %{"k" => expected}
       end
 
-      # Mid-batch transitions after 1..7 pending simple escapes into 1..10 \uXXXX runs, surrogates,
-      # UTF-8, and error paths across 0/1/2-byte prefixes.
+      # 1..7 simple escapes, then \uXXXX runs, surrogates, UTF-8, and error paths across 0/1/2-byte
+      # prefixes.
       for pending <- 1..7 do
         prefix_raw = String.duplicate("a\\n", pending)
         prefix_exp = String.duplicate("a\n", pending)

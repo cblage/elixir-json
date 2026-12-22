@@ -4,8 +4,7 @@ defmodule ExJSON.Parser.Core do
 
   import Bitwise
   import ExJSON.Parser.SWAR
-
-  alias ExJSON.Parser.String, as: StringParser
+  import ExJSON.Parser.Words
 
   # Borrow-free 56-bit (7-byte) SWAR constants fit inside a 60-bit BEAM fixnum.
   @low7 0x7F7F7F7F7F7F7F
@@ -15,9 +14,6 @@ defmodule ExJSON.Parser.Core do
   @bslh7 0x5C5C5C5C5C5C5C
   @flip2_7 0x02020202020202
   @add5f_7 0x5F5F5F5F5F5F5F
-  @seg_limit 0x8000000
-  @seg_mask27 0x7FFFFFF
-  @seg_esc_lit {"/", "\n", "\"", "\\", "\t", "\r", "\b", "\f", "//"}
 
   @compile {:inline,
             ret_val: 5,
@@ -27,17 +23,18 @@ defmodule ExJSON.Parser.Core do
             finish_arr: 1,
             finish_key_slice: 7,
             finish_obj_slice: 8,
-            finish_arr_slice: 6,
-            push_obj_seg: 8,
-            seg_p: 2,
-            seg_e: 1,
-            build_obj_segs: 4}
+            finish_arr_slice: 6}
 
   # Top-level entry wrappers start a match context once; nested containers push type-tagged
   # frames ([arr_acc | stack] for arrays, [count, key, obj_acc | stack] for objects) and
   # tail-call through inlined ret_val/5 so every internal function keeps bs_start_match4=[:resume].
   def parse_obj_start(<<rest::binary>>, orig, pos), do: obj_start(rest, orig, pos, [])
   def parse_arr_start(<<rest::binary>>, orig, pos), do: arr_start(rest, orig, pos, [])
+
+  # A string outside of a container. `bin` starts with a backslash or a non-ASCII byte, and `len`
+  # plain bytes come before it.
+  def parse_str(<<?\\, _::binary>> = bin, orig, start, len), do: str_slow(bin, [orig, start], len)
+  def parse_str(<<bin::binary>>, orig, start, len), do: str_utf8(bin, [orig, start], len)
 
   defp ret_val(rest, val, _orig, pos, []), do: {val, rest, pos}
 
@@ -55,6 +52,24 @@ defmodule ExJSON.Parser.Core do
 
   defp ret_obj(rest, val, orig, pos, key, obj_acc, cnt, stk),
     do: finish_obj_val(rest, orig, pos, [{key, val} | obj_acc], cnt + 1, stk)
+
+  def_string_path()
+
+  defp str_ret(<<rest::binary>>, val, pos, fr) do
+    case fr do
+      [orig, _start, acc | stk] when is_list(acc) ->
+        finish_arr_val(rest, orig, pos, [val | acc], stk)
+
+      [orig, _start, key, acc, cnt | stk] when is_binary(key) ->
+        finish_obj_val(rest, orig, pos, [{key, val} | acc], cnt + 1, stk)
+
+      [orig, _start, _, acc, cnt | stk] ->
+        finish_key(rest, orig, pos, val, acc, cnt, stk)
+
+      [_orig, _start] ->
+        {val, rest, pos}
+    end
+  end
 
   # Objects (track count to skip :lists.reverse when all keys are distinct)
   defp obj_start(<<?", rest::binary>>, orig, pos, stk),
@@ -248,10 +263,10 @@ defmodule ExJSON.Parser.Core do
           dispatch_hit(bin, ok_q, :finish_key_slice, orig, start, len, [acc, cnt, stk])
 
         true ->
-          scan_str_key_tail(bin, orig, start, len, acc, cnt, stk)
+          str_slow(bin, [orig, start, :key, acc, cnt | stk], len)
       end
     else
-      scan_str_key_tail(bin, orig, start, len, acc, cnt, stk)
+      str_utf8(bin, [orig, start, :key, acc, cnt | stk], len)
     end
   end
 
@@ -266,18 +281,11 @@ defmodule ExJSON.Parser.Core do
        do: scan_str_key_tail(rest, orig, start, len + 1, acc, cnt, stk)
 
   defp scan_str_key_tail(<<c, _::binary>> = bin, orig, start, len, acc, cnt, stk)
-       when c >= 0x80 do
-    {key, after_key, next_pos} = StringParser.scan_utf8(bin, orig, start, len)
-    finish_key_bin(after_key, orig, next_pos, key, acc, cnt, stk)
-  end
+       when c >= 0x80 or c == ?\\,
+       do: str_slow(bin, [orig, start, :key, acc, cnt | stk], len)
 
   defp scan_str_key_tail(<<?", rest::binary>>, orig, start, len, acc, cnt, stk),
     do: finish_key(rest, orig, start + len + 1, binary_part(orig, start, len), acc, cnt, stk)
-
-  defp scan_str_key_tail(<<?\\, rest::binary>>, orig, start, len, acc, cnt, stk) do
-    {key, after_key, next_pos} = StringParser.scan_escaped(rest, orig, start, len)
-    finish_key_bin(after_key, orig, next_pos, key, acc, cnt, stk)
-  end
 
   defp scan_str_key_tail(<<>>, _orig, _start, _len, _acc, _cnt, _stk),
     do: throw(:unexpected_end_of_buffer)
@@ -322,25 +330,17 @@ defmodule ExJSON.Parser.Core do
           dispatch_hit(bin, ok_q, :finish_obj_slice, orig, start, len, [key, acc, cnt, stk])
 
         true ->
-          ok_c = w + @add60_7 &&& @high7
-          ok_bs = bxor(w, @bslh7) + @low7 &&& @high7
-
-          if ok_bs < ok_c and byte_size(orig) < @seg_limit do
-            sl = start <<< 27 ||| len
-            dispatch_hit(bin, ok_bs, :scan_obj_esc_bs, orig, :none, sl, [key, acc, cnt, stk])
-          else
-            scan_str_obj_tail(bin, orig, start, len, key, acc, cnt, stk)
-          end
+          str_slow(bin, [orig, start, key, acc, cnt | stk], len)
       end
     else
-      scan_str_obj_tail(bin, orig, start, len, key, acc, cnt, stk)
+      str_utf8(bin, [orig, start, key, acc, cnt | stk], len)
     end
   end
 
   defp scan_str_obj(bin, orig, start, len, key, acc, cnt, stk),
     do: scan_str_obj_tail(bin, orig, start, len, key, acc, cnt, stk)
 
-  # The same two-term mask as `swar_ascii_mask7/1` in `ExJSON.Parser.String`.
+  # One test for two words. `clean_bits/2` in `ExJSON.Words` makes the same test for one word.
   defp scan_str_obj_14(<<w1::56, w2::56, rest::binary>> = bin, orig, s, len, key, acc, cnt, stk) do
     if (bxor(w1, @flip2_7) + @add5f_7 &&& bxor(w1, @bslh7) + @low7 &&&
           (bxor(w2, @flip2_7) + @add5f_7 &&& bxor(w2, @bslh7) + @low7) &&& @high7) == @high7 do
@@ -363,23 +363,12 @@ defmodule ExJSON.Parser.Core do
        do: scan_str_obj_tail(rest, orig, start, len + 1, key, acc, cnt, stk)
 
   defp scan_str_obj_tail(<<c, _::binary>> = bin, orig, start, len, key, acc, cnt, stk)
-       when c >= 0x80 do
-    {val, after_val, next_pos} = StringParser.scan_utf8(bin, orig, start, len)
-    finish_obj_val_bin(after_val, orig, next_pos, [{key, val} | acc], cnt + 1, stk)
-  end
+       when c >= 0x80 or c == ?\\,
+       do: str_slow(bin, [orig, start, key, acc, cnt | stk], len)
 
   defp scan_str_obj_tail(<<?", rest::binary>>, orig, start, len, key, acc, cnt, stk) do
     val = binary_part(orig, start, len)
     finish_obj_val(rest, orig, start + len + 1, [{key, val} | acc], cnt + 1, stk)
-  end
-
-  defp scan_str_obj_tail(<<?\\, rest::binary>>, orig, start, len, key, acc, cnt, stk)
-       when byte_size(orig) < @seg_limit,
-       do: scan_obj_esc_bs(rest, orig, :none, start <<< 27 ||| len, key, acc, cnt, stk)
-
-  defp scan_str_obj_tail(<<?\\, rest::binary>>, orig, start, len, key, acc, cnt, stk) do
-    {val, after_val, next_pos} = StringParser.scan_escaped(rest, orig, start, len)
-    finish_obj_val_bin(after_val, orig, next_pos, [{key, val} | acc], cnt + 1, stk)
   end
 
   defp scan_str_obj_tail(<<>>, _orig, _start, _len, _key, _acc, _cnt, _stk),
@@ -387,194 +376,6 @@ defmodule ExJSON.Parser.Core do
 
   defp scan_str_obj_tail(other, _orig, _start, _len, _key, _acc, _cnt, _stk),
     do: throw({:unexpected_token, other})
-
-  # In-parser fast path for object string values with 1..4 simple escapes (coalescing \/\/)
-  # under 128 MiB: packs {start, len} as `sl = start <<< 27 ||| len` (arity 8) so `sl <<< 4 ||| idx`
-  # produces the 58-bit segment record directly; hands off to Parser.String on 5th segment/\u/UTF-8.
-  defp scan_obj_esc_bs(<<?/, ?\\, ?/, rest::binary>>, orig, segs, sl, key, acc, cnt, stk),
-    do: push_obj_seg(rest, orig, sl <<< 4 ||| 8, segs, key, acc, cnt, stk)
-
-  defp scan_obj_esc_bs(<<?/, rest::binary>>, orig, segs, sl, key, acc, cnt, stk),
-    do: push_obj_seg(rest, orig, sl <<< 4, segs, key, acc, cnt, stk)
-
-  defp scan_obj_esc_bs(<<?n, rest::binary>>, orig, segs, sl, key, acc, cnt, stk),
-    do: push_obj_seg(rest, orig, sl <<< 4 ||| 1, segs, key, acc, cnt, stk)
-
-  defp scan_obj_esc_bs(<<?", rest::binary>>, orig, segs, sl, key, acc, cnt, stk),
-    do: push_obj_seg(rest, orig, sl <<< 4 ||| 2, segs, key, acc, cnt, stk)
-
-  defp scan_obj_esc_bs(<<?\\, rest::binary>>, orig, segs, sl, key, acc, cnt, stk),
-    do: push_obj_seg(rest, orig, sl <<< 4 ||| 3, segs, key, acc, cnt, stk)
-
-  defp scan_obj_esc_bs(<<?t, rest::binary>>, orig, segs, sl, key, acc, cnt, stk),
-    do: push_obj_seg(rest, orig, sl <<< 4 ||| 4, segs, key, acc, cnt, stk)
-
-  defp scan_obj_esc_bs(<<?r, rest::binary>>, orig, segs, sl, key, acc, cnt, stk),
-    do: push_obj_seg(rest, orig, sl <<< 4 ||| 5, segs, key, acc, cnt, stk)
-
-  defp scan_obj_esc_bs(<<?b, rest::binary>>, orig, segs, sl, key, acc, cnt, stk),
-    do: push_obj_seg(rest, orig, sl <<< 4 ||| 6, segs, key, acc, cnt, stk)
-
-  defp scan_obj_esc_bs(<<?f, rest::binary>>, orig, segs, sl, key, acc, cnt, stk),
-    do: push_obj_seg(rest, orig, sl <<< 4 ||| 7, segs, key, acc, cnt, stk)
-
-  defp scan_obj_esc_bs(rest, orig, segs, sl, key, acc, cnt, stk) do
-    bin_acc = flush_obj_segs(segs, orig)
-    start = sl >>> 27
-    len = sl &&& @seg_mask27
-    {val, after_val, next_pos} = StringParser.scan_escaped_acc(rest, orig, start, len, bin_acc)
-    finish_obj_val_bin(after_val, orig, next_pos, [{key, val} | acc], cnt + 1, stk)
-  end
-
-  defp push_obj_seg(rest, orig, f, :none, key, acc, cnt, stk) do
-    next = (f >>> 31) + (f >>> 4 &&& @seg_mask27) + 2 + ((f &&& 8) >>> 2)
-    scan_obj_esc(rest, orig, f, next <<< 27, key, acc, cnt, stk)
-  end
-
-  defp push_obj_seg(rest, orig, f, [_, _, _ | f1] = segs, key, acc, cnt, stk)
-       when is_integer(f1),
-       do: handoff_obj_esc(rest, orig, f, segs, key, acc, cnt, stk)
-
-  defp push_obj_seg(rest, orig, f, segs, key, acc, cnt, stk) do
-    next = (f >>> 31) + (f >>> 4 &&& @seg_mask27) + 2 + ((f &&& 8) >>> 2)
-    scan_obj_esc(rest, orig, [f | segs], next <<< 27, key, acc, cnt, stk)
-  end
-
-  defp handoff_obj_esc(rest, orig, f5, [f4, f3, f2 | f1], key, acc, cnt, stk) do
-    next = (f5 >>> 31) + (f5 >>> 4 &&& @seg_mask27) + 2 + ((f5 &&& 8) >>> 2)
-
-    bin_acc =
-      <<seg_p(orig, f1)::binary, seg_e(f1)::binary, seg_p(orig, f2)::binary, seg_e(f2)::binary,
-        seg_p(orig, f3)::binary, seg_e(f3)::binary, seg_p(orig, f4)::binary, seg_e(f4)::binary,
-        seg_p(orig, f5)::binary, seg_e(f5)::binary>>
-
-    {val, after_val, next_pos} = StringParser.scan_escaped_scan(rest, orig, next, bin_acc)
-    finish_obj_val_bin(after_val, orig, next_pos, [{key, val} | acc], cnt + 1, stk)
-  end
-
-  defp scan_obj_esc(<<w::56, rest::binary>> = bin, orig, segs, sl, key, acc, cnt, stk) do
-    if (w &&& @high7) == 0 do
-      ok_c = w + @add60_7 &&& @high7
-      ok_q = bxor(w, @quot7) + @low7 &&& @high7
-      ok_b = bxor(w, @bslh7) + @low7 &&& @high7
-
-      cond do
-        (ok_c &&& ok_q &&& ok_b) == @high7 ->
-          scan_obj_esc(rest, orig, segs, sl + 7, key, acc, cnt, stk)
-
-        ok_b < ok_q and ok_b < ok_c ->
-          dispatch_hit(bin, ok_b, :scan_obj_esc_bs, orig, segs, sl, [key, acc, cnt, stk])
-
-        ok_q < ok_b and ok_q < ok_c ->
-          dispatch_hit(bin, ok_q, :finish_obj_segs_next, orig, segs, sl, [key, acc, cnt, stk])
-
-        true ->
-          scan_obj_esc_tail(bin, orig, segs, sl, key, acc, cnt, stk)
-      end
-    else
-      handoff_obj_utf8(bin, orig, segs, sl, key, acc, cnt, stk)
-    end
-  end
-
-  defp scan_obj_esc(bin, orig, segs, sl, key, acc, cnt, stk),
-    do: scan_obj_esc_tail(bin, orig, segs, sl, key, acc, cnt, stk)
-
-  defp handoff_obj_utf8(bin, orig, segs, sl, key, acc, cnt, stk) do
-    bin_acc = flush_obj_segs(segs, orig)
-    start = sl >>> 27
-    len = sl &&& @seg_mask27
-    {val, after_val, next_pos} = StringParser.scan_escaped_utf8(bin, orig, start, len, bin_acc)
-    finish_obj_val_bin(after_val, orig, next_pos, [{key, val} | acc], cnt + 1, stk)
-  end
-
-  defp finish_obj_segs_next(<<?,, ?", rest::binary>>, orig, segs, sl, key, acc, cnt, stk) do
-    start = sl >>> 27
-    len = sl &&& @seg_mask27
-    val = build_obj_segs(segs, orig, start, len)
-    scan_str_key(rest, orig, start + len + 3, 0, [{key, val} | acc], cnt + 1, stk)
-  end
-
-  defp finish_obj_segs_next(<<?}, rest::binary>>, orig, segs, sl, key, acc, cnt, stk) do
-    start = sl >>> 27
-    len = sl &&& @seg_mask27
-    val = build_obj_segs(segs, orig, start, len)
-    ret_val(rest, finish_map([{key, val} | acc], cnt + 1), orig, start + len + 2, stk)
-  end
-
-  defp finish_obj_segs_next(rest, orig, segs, sl, key, acc, cnt, stk) do
-    start = sl >>> 27
-    len = sl &&& @seg_mask27
-    val = build_obj_segs(segs, orig, start, len)
-    finish_obj_val(rest, orig, start + len + 1, [{key, val} | acc], cnt + 1, stk)
-  end
-
-  defp scan_obj_esc_tail(<<c, rest::binary>>, orig, segs, sl, key, acc, cnt, stk)
-       when c >= 0x20 and c < 0x80 and c != ?" and c != ?\\,
-       do: scan_obj_esc_tail(rest, orig, segs, sl + 1, key, acc, cnt, stk)
-
-  defp scan_obj_esc_tail(<<?", rest::binary>>, orig, segs, sl, key, acc, cnt, stk),
-    do: finish_obj_segs_next(rest, orig, segs, sl, key, acc, cnt, stk)
-
-  defp scan_obj_esc_tail(<<?\\, rest::binary>>, orig, segs, sl, key, acc, cnt, stk),
-    do: scan_obj_esc_bs(rest, orig, segs, sl, key, acc, cnt, stk)
-
-  defp scan_obj_esc_tail(<<c, _::binary>> = bin, orig, segs, sl, key, acc, cnt, stk)
-       when c >= 0x80,
-       do: handoff_obj_utf8(bin, orig, segs, sl, key, acc, cnt, stk)
-
-  defp scan_obj_esc_tail(<<>>, _orig, _segs, _sl, _key, _acc, _cnt, _stk),
-    do: throw(:unexpected_end_of_buffer)
-
-  defp scan_obj_esc_tail(other, _orig, _segs, _sl, _key, _acc, _cnt, _stk),
-    do: throw({:unexpected_token, other})
-
-  defp seg_p(orig, f), do: binary_part(orig, f >>> 31, f >>> 4 &&& @seg_mask27)
-  defp seg_e(f), do: elem(@seg_esc_lit, f &&& 0xF)
-
-  defp flush_obj_segs(:none, _orig), do: <<>>
-
-  defp flush_obj_segs(f1, orig) when is_integer(f1),
-    do: <<seg_p(orig, f1)::binary, seg_e(f1)::binary>>
-
-  defp flush_obj_segs([f2 | f1], orig) when is_integer(f1),
-    do: <<seg_p(orig, f1)::binary, seg_e(f1)::binary, seg_p(orig, f2)::binary, seg_e(f2)::binary>>
-
-  defp flush_obj_segs([f3, f2 | f1], orig) when is_integer(f1) do
-    <<seg_p(orig, f1)::binary, seg_e(f1)::binary, seg_p(orig, f2)::binary, seg_e(f2)::binary,
-      seg_p(orig, f3)::binary, seg_e(f3)::binary>>
-  end
-
-  defp flush_obj_segs([f4, f3, f2 | f1], orig) do
-    <<seg_p(orig, f1)::binary, seg_e(f1)::binary, seg_p(orig, f2)::binary, seg_e(f2)::binary,
-      seg_p(orig, f3)::binary, seg_e(f3)::binary, seg_p(orig, f4)::binary, seg_e(f4)::binary>>
-  end
-
-  defp build_obj_segs(f1, orig, s, l) when is_integer(f1),
-    do: <<seg_p(orig, f1)::binary, seg_e(f1)::binary, binary_part(orig, s, l)::binary>>
-
-  defp build_obj_segs([f2 | f1], orig, s, l) when is_integer(f1) do
-    <<seg_p(orig, f1)::binary, seg_e(f1)::binary, seg_p(orig, f2)::binary, seg_e(f2)::binary,
-      binary_part(orig, s, l)::binary>>
-  end
-
-  defp build_obj_segs([f3, f2 | f1], orig, s, l) when is_integer(f1) do
-    <<seg_p(orig, f1)::binary, seg_e(f1)::binary, seg_p(orig, f2)::binary, seg_e(f2)::binary,
-      seg_p(orig, f3)::binary, seg_e(f3)::binary, binary_part(orig, s, l)::binary>>
-  end
-
-  defp build_obj_segs([f4, f3, f2 | f1], orig, s, l) do
-    <<seg_p(orig, f1)::binary, seg_e(f1)::binary, seg_p(orig, f2)::binary, seg_e(f2)::binary,
-      seg_p(orig, f3)::binary, seg_e(f3)::binary, seg_p(orig, f4)::binary, seg_e(f4)::binary,
-      binary_part(orig, s, l)::binary>>
-  end
-
-  # Boundary wrappers start a fresh match context once after external StringParser tuple
-  # returns so hot continuations keep bs_start_match4=[:resume].
-  defp finish_key_bin(<<rest::binary>>, orig, pos, key, acc, cnt, stk),
-    do: finish_key(rest, orig, pos, key, acc, cnt, stk)
-
-  defp finish_obj_val_bin(<<rest::binary>>, orig, pos, acc, cnt, stk),
-    do: finish_obj_val(rest, orig, pos, acc, cnt, stk)
 
   defp finish_obj_val(<<?,, ?", rest::binary>>, orig, pos, acc, cnt, stk),
     do: scan_str_key(rest, orig, pos + 2, 0, acc, cnt, stk)
@@ -766,10 +567,10 @@ defmodule ExJSON.Parser.Core do
           dispatch_hit(bin, ok_q, :finish_arr_slice, orig, start, len, [acc, stk])
 
         true ->
-          scan_str_arr_tail(bin, orig, start, len, acc, stk)
+          str_slow(bin, [orig, start, acc | stk], len)
       end
     else
-      scan_str_arr_tail(bin, orig, start, len, acc, stk)
+      str_utf8(bin, [orig, start, acc | stk], len)
     end
   end
 
@@ -783,27 +584,18 @@ defmodule ExJSON.Parser.Core do
        when c >= 0x20 and c < 0x80 and c != ?" and c != ?\\,
        do: scan_str_arr_tail(rest, orig, start, len + 1, acc, stk)
 
-  defp scan_str_arr_tail(<<c, _::binary>> = bin, orig, start, len, acc, stk) when c >= 0x80 do
-    {val, after_val, next_pos} = StringParser.scan_utf8(bin, orig, start, len)
-    finish_arr_val_bin(after_val, orig, next_pos, [val | acc], stk)
-  end
+  defp scan_str_arr_tail(<<c, _::binary>> = bin, orig, start, len, acc, stk)
+       when c >= 0x80 or c == ?\\,
+       do: str_slow(bin, [orig, start, acc | stk], len)
 
   defp scan_str_arr_tail(<<?", rest::binary>>, orig, start, len, acc, stk),
     do: finish_arr_val(rest, orig, start + len + 1, [binary_part(orig, start, len) | acc], stk)
-
-  defp scan_str_arr_tail(<<?\\, rest::binary>>, orig, start, len, acc, stk) do
-    {val, after_val, next_pos} = StringParser.scan_escaped(rest, orig, start, len)
-    finish_arr_val_bin(after_val, orig, next_pos, [val | acc], stk)
-  end
 
   defp scan_str_arr_tail(<<>>, _orig, _start, _len, _acc, _stk),
     do: throw(:unexpected_end_of_buffer)
 
   defp scan_str_arr_tail(other, _orig, _start, _len, _acc, _stk),
     do: throw({:unexpected_token, other})
-
-  defp finish_arr_val_bin(<<rest::binary>>, orig, pos, acc, stk),
-    do: finish_arr_val(rest, orig, pos, acc, stk)
 
   defp finish_arr_val(<<?,, ?{, rest::binary>>, orig, pos, acc, stk),
     do: obj_start(rest, orig, pos + 2, [acc | stk])

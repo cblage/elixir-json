@@ -468,6 +468,141 @@ defmodule ExJSON.ParserEdgeCasesTest do
         assert {:error, {:unexpected_token, _}} = ExJSON.decode(<<"[\"", bad::binary, "\"]">>)
       end
     end
+
+    # Each part of a string: its text in the document, and its text in the value.
+    @string_parts [
+      {"a", "a"},
+      {"\\n", "\n"},
+      {"\\\"", "\""},
+      {"\\u0041", "A"},
+      {"\\u00e9", "é"},
+      {"\\u007f\\u0080", "\u007F\u0080"},
+      {"\\u4f60", "你"},
+      {"\\u07ff\\u0800", "\u07FF\u0800"},
+      {"\\ud83d\\ude00", "😀"},
+      {"é", "é"},
+      {"你", "你"},
+      {"😀", "😀"}
+    ]
+
+    test "decodes each escape and each character at each place of short and long strings" do
+      for {raw, value} <- @string_parts, before <- 0..130, rest <- [0, 3, 60, 130] do
+        {left, right} = {plain(before), plain(rest)}
+        assert_string(left <> raw <> right, left <> value <> right)
+      end
+
+      for {raw1, value1} <- @string_parts,
+          {raw2, value2} <- @string_parts,
+          {raw3, value3} <- @string_parts,
+          start <- [0, 5, 45] do
+        assert_string(
+          plain(start) <> raw1 <> raw2 <> raw3,
+          plain(start) <> value1 <> value2 <> value3
+        )
+      end
+    end
+
+    test "decodes many parts with gaps of each size between them" do
+      # The decoder changes its method after 40 and 56 bytes, 8 escapes, and 112 bytes.
+      for gap <- [0, 1, 6, 7, 8, 13, 27, 39, 40, 41, 55, 56, 57, 111, 112, 113],
+          count <- 1..18,
+          {raw, value} <- @string_parts do
+        assert_string(
+          String.duplicate(plain(gap) <> raw, count) <> "end",
+          String.duplicate(plain(gap) <> value, count) <> "end"
+        )
+      end
+
+      for long <- [41, 57], short <- [0, 2, 20], {raw, value} <- @string_parts do
+        assert_string(
+          String.duplicate(plain(long) <> raw <> plain(short) <> raw, 9),
+          String.duplicate(plain(long) <> value <> plain(short) <> value, 9)
+        )
+      end
+    end
+
+    test "decodes text that mixes characters of one to four bytes" do
+      chars = ["a", " ", "é", "ế", "한", "\u2028", "😀"]
+
+      for a <- chars, b <- chars, c <- chars, d <- chars, start <- [0, 3, 45] do
+        text = plain(start) <> String.duplicate(a <> b <> c <> d, 5)
+        assert_string(text, text)
+      end
+    end
+
+    test "reports the position of a bad byte or a bad escape at each place of a string" do
+      # The bad text, and the index of the byte that the error names.
+      bad_parts = [
+        {<<0x1F>>, 0},
+        {<<0x80>>, 0},
+        {<<0xC1, 0xBF>>, 0},
+        {<<0xC3>>, 0},
+        {<<0xE0, 0x9F, 0xBF>>, 0},
+        {<<0xE2, 0x80>>, 0},
+        {<<0xED, 0xA0, 0x80>>, 0},
+        {<<0xF0, 0x8F, 0xBF, 0xBF>>, 0},
+        {<<0xF4, 0x90, 0x80, 0x80>>, 0},
+        {"\\q", 0},
+        {"\\u12g4", 4},
+        {"\\ud83dx", 6},
+        {"\\ud83d\\u0041", 6},
+        {"\\ud83d\\ud83d", 6},
+        {"\\ude00", 2}
+      ]
+
+      for {bad, index} <- bad_parts,
+          {raw, _value} <- [{"", ""} | @string_parts],
+          gap <- [0, 1, 5, 6, 7, 20, 45, 60, 113],
+          rest <- ["", "abc", "éabcdefg", "你好abcd"],
+          {open, close} <- [{"\"", "\""}, {"[\"", "\"]"}, {"{\"k\":\"", "\"}"}, {"{\"", "\":1}"}] do
+        start = open <> raw <> plain(gap)
+        json = start <> bad <> rest <> close
+        position = byte_size(start) + index
+        token = binary_part(json, position, byte_size(json) - position)
+
+        for opts <- [[], [keys: :copy]] do
+          assert ExJSON.decode(json, opts) == {:error, {:unexpected_token, token}}
+          assert %{position: ^position} = catch_error(ExJSON.decode!(json, opts))
+        end
+      end
+    end
+
+    test "finds an error after many escapes in a time that grows with the size" do
+      # If the time grows with the square of the size, this test does not end in its time limit.
+      raw = String.duplicate("\\u00e9\\ud83d\\ude00", 300_000)
+
+      assert ExJSON.decode("[\"" <> raw <> "\\q\"]") == {:error, {:unexpected_token, "\\q\"]"}}
+      assert ExJSON.decode("[\"" <> raw) == {:error, :unexpected_end_of_buffer}
+    end
+
+    test "reports the end of the document inside of a string" do
+      for gap <- [0, 5, 45, 60], open <- ["\"", "[\"", "{\"k\":\"", "{\""] do
+        raw = Enum.map_join(@string_parts, fn {raw, _value} -> raw <> plain(gap) end)
+
+        for size <- 0..byte_size(raw) do
+          json = open <> binary_part(raw, 0, size)
+          assert ExJSON.decode(json) == {:error, :unexpected_end_of_buffer}
+          assert ExJSON.decode(json, keys: :copy) == {:error, :unexpected_end_of_buffer}
+        end
+      end
+    end
+
+    # `size` bytes of plain text
+    defp plain(size), do: binary_part(String.duplicate("The quick brown fox. ", 7), 0, size)
+
+    # Each form of string has its own functions: at the root, in arrays, as value, and as key.
+    defp assert_string(raw, value) do
+      for {json, expected} <- [
+            {"\"#{raw}\"", value},
+            {"[\"#{raw}\"]", [value]},
+            {"[\"#{raw}\" , \"#{raw}\",1]", [value, value, 1]},
+            {"{\"k\":\"#{raw}\"}", %{"k" => value}},
+            {"{\"#{raw}\":\"#{raw}\",\"next\":1}", %{value => value, "next" => 1}}
+          ],
+          opts <- [[], [keys: :copy]] do
+        assert {json, opts, ExJSON.decode!(json, opts)} == {json, opts, expected}
+      end
+    end
   end
 
   describe "duplicate keys, Unicode scalar boundaries, and deep alternating nesting" do
