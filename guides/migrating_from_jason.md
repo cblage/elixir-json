@@ -90,15 +90,15 @@ Representative results from the 10-fixture Benchee suite (`BENCH_INPUTS=all BENC
 
 | Workload | Input | ExJSON | Jason | ExJSON mem | Jason mem |
 | --- | --- | ---: | ---: | ---: | ---: |
-| `decode!/1` (avg) | Blockchain | 36.39 μs | 75.36 μs | 29.89 KB | 51.63 KB |
-| `decode!/1` (avg) | Giphy | 666.08 μs | 981.37 μs | 366.30 KB | 690.55 KB |
-| `decode!/1` (avg) | GovTrack | 16.70 ms | 29.75 ms | 6.74 MB | 11.69 MB |
-| `decode!/1` (avg) | Pokedex | 188.43 μs | 413.35 μs | 229.03 KB | 390.03 KB |
-| `encode!/1` (avg) | GovTrack | 19.62 ms | 31.91 ms | 11.89 MB | 18.90 MB |
-| `encode!/1` (avg) | Pokedex | 206.16 μs | 545.56 μs | 358.69 KB | 659.05 KB |
-| `encode_to_iodata!/1` (avg) | Pokedex | 116.36 μs | 360.59 μs | 358.60 KB | 658.96 KB |
-| `Formatter.pretty_print` (median) | Pokedex | 564 μs | 3,626 μs | — | — |
-| `encode!` `pretty: true` (median) | Pokedex | 1,101 μs | 5,429 μs | — | — |
-| `encode!` `maps: :strict` (median) | Pokedex | 263 μs | 976 μs | — | — |
+| `decode!/1` (avg) | Blockchain | 37.12 μs | 76.96 μs | 29.89 KB | 51.63 KB |
+| `decode!/1` (avg) | Giphy | 669.32 μs | 1,023.36 μs | 366.30 KB | 690.55 KB |
+| `decode!/1` (avg) | GovTrack | 17.43 ms | 29.04 ms | 6.74 MB | 11.69 MB |
+| `decode!/1` (avg) | Pokedex | 210.43 μs | 420.96 μs | 229.03 KB | 390.03 KB |
+| `encode!/1` (avg) | GovTrack | 18.19 ms | 39.25 ms | 11.89 MB | 18.90 MB |
+| `encode!/1` (avg) | Pokedex | 206.73 μs | 532.16 μs | 358.69 KB | 659.05 KB |
+| `encode_to_iodata!/1` (avg) | Pokedex | 105.74 μs | 364.64 μs | 358.60 KB | 658.96 KB |
+| `Formatter.pretty_print` (median) | Pokedex | 571 μs | 3,891 μs | — | — |
+| `encode!` `pretty: true` (median) | Pokedex | 1,094 μs | 5,283 μs | — | — |
+| `encode!` `maps: :strict` (median) | Pokedex | 259 μs | 979 μs | — | — |
 
 See [README.md](../README.md#benchmarks) for the full 10-input and 16-workload tables, and [Migrating from Elixir Stdlib JSON](migrating_from_stdlib_json.md) if you are migrating from Elixir 1.18+ `JSON`.

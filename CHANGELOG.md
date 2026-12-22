@@ -9,6 +9,7 @@ All notable changes to `json` (`ExJSON`) are documented in this file.
 - Sped up `encode_to_iodata!/1` by 1.10x to 1.67x, `encode!/1` by 1.08x to 1.36x, and `decode!/1` by up to 1.21x over 2.0.0 on the 10 benchmark inputs by scanning strings of 8 to 27 bytes with 7-byte SWAR instead of `:binary.match/2` and by shortening the SWAR check for quotes, backslashes, and control bytes in the encoder and decoder.
 - Encoding now allocates 11% to 29% more memory than 2.0.0 on most structured inputs, which is still 33% to 46% less than stdlib `JSON`.
   A single encode of a document larger than about 1 MB can take longer than in 2.0.0 because of the extra garbage collection.
+  With `pretty: true`, smaller documents can take longer too: `encode!/2` on the 55 KB `pokedex.json` took 0.70 to 1.14 ms in `bench/options.exs`, against 0.87 to 1.00 ms with 2.0.0.
 
 ### Documentation
 
