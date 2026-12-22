@@ -122,9 +122,15 @@ defimpl ExJSON.Encoder.Iodata, for: Any do
   alias ExJSON.Encoder
   alias ExJSON.Encoder.Helpers
   alias ExJSON.Encoder.JsonEscape
+  alias ExJSON.Encoder.Pretty
 
   # Custom protocol implementations can violate @spec at runtime, so keep the catch-all clause.
   @dialyzer {:nowarn_function, encode_via_protocol: 2}
+
+  def encode_iodata(term, {:pretty, ctx, cfg}) do
+    term |> encode_iodata(Pretty.token(cfg)) |> Pretty.embed(ctx, cfg)
+  end
+
   if Code.ensure_loaded?(JSON.Encoder) do
     def encode_iodata(%_{} = struct, opts) do
       case Encoder.impl_for(struct) do

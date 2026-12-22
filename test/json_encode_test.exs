@@ -302,6 +302,37 @@ defmodule JSONEncodeTest do
     end
   end
 
+  test "string scan matches a byte-wise reference at every position for lengths 0..64" do
+    escape = fn s ->
+      for <<c <- s>>, into: "" do
+        case c do
+          ?" -> "\\\""
+          ?\\ -> "\\\\"
+          ?\n -> "\\n"
+          c when c < 0x20 -> "\\u00" <> Base.encode16(<<c>>)
+          c -> <<c>>
+        end
+      end
+    end
+
+    for len <- 0..64, pos <- 0..len do
+      left = String.duplicate("a", pos)
+      right = String.duplicate("b", len - pos)
+
+      for insert <- ["", "\"", "\\", "\n", <<0x00>>, <<0x1F>>, "!", "#", "[", "]", <<0x7F>>, "é"] do
+        s = left <> insert <> right
+        json = "\"" <> escape.(s) <> "\""
+
+        assert ExJSON.encode!([s, s]) == "[#{json},#{json}]"
+        assert IO.iodata_to_binary(ExJSON.encode_to_iodata!(%{s => s})) == "{#{json}:#{json}}"
+      end
+
+      for insert <- [<<0x80>>, <<0xC3>>, <<0xFF>>] do
+        assert ExJSON.encode(left <> insert <> right) == {:error, :invalid_utf8}
+      end
+    end
+  end
+
   test "small-integer lookup boundaries match across top-level, arrays, maps, and keyword lists" do
     ints = [-1, 0, 1, 42, 255, 256, 1000]
 

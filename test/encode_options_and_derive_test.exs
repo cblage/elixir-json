@@ -2,6 +2,7 @@ defmodule ExJSON.EncodeOptionsAndDeriveTest do
   use ExUnit.Case, async: true
 
   alias ExJSON.Encoder
+  alias ExJSON.EncoderTestSupport.CustomError
   alias ExJSON.EncoderTestSupport.CustomValid
   alias ExJSON.EncoderTestSupport.DerivedAll
   alias ExJSON.EncoderTestSupport.DerivedEmpty
@@ -11,6 +12,8 @@ defmodule ExJSON.EncodeOptionsAndDeriveTest do
   alias ExJSON.EncoderTestSupport.ExternalStruct
   alias ExJSON.EncoderTestSupport.PlainStruct
   alias ExJSON.Formatter
+  alias ExJSON.Fragment
+  alias ExJSON.OrderedObject
 
   describe "standard calendar and Decimal encoders" do
     test "encodes Date, Time, NaiveDateTime, DateTime, and Decimal identically to Jason" do
@@ -383,6 +386,129 @@ defmodule ExJSON.EncodeOptionsAndDeriveTest do
       assert ExJSON.decode!(html_pretty) == %{"html" => "</script>"}
     end
 
+    test "writes strings, other values, and empty containers side by side" do
+      list = ["a", "b", 1, "c", [2, "d"], [], {}, %{}, nil]
+
+      assert ExJSON.encode!(list, pretty: true) == """
+             [
+               "a",
+               "b",
+               1,
+               "c",
+               [
+                 2,
+                 "d"
+               ],
+               [],
+               [],
+               {},
+               null
+             ]\
+             """
+
+      object = OrderedObject.new([{"s", "x"}, {"n", 1000}, {"o", %{"k" => "v"}}, {"e", [true]}])
+
+      assert ExJSON.encode!(object, pretty: true) == """
+             {
+               "s": "x",
+               "n": 1000,
+               "o": {
+                 "k": "v"
+               },
+               "e": [
+                 true
+               ]
+             }\
+             """
+
+      custom_opts = [indent: "\t", line_separator: "\r\n", after_colon: ""]
+
+      assert ExJSON.encode!(object, pretty: custom_opts) ==
+               ~s({\r\n\t"s":"x",\r\n\t"n":1000,\r\n\t"o":{\r\n\t\t"k":"v"\r\n\t},) <>
+                 ~s(\r\n\t"e":[\r\n\t\ttrue\r\n\t]\r\n})
+    end
+
+    test "gives the same text as compact encoding followed by ExJSON.Formatter" do
+      styles = [
+        true,
+        [indent: "\t"],
+        [line_separator: "\r\n"],
+        [after_colon: ""],
+        [indent: "", line_separator: "", after_colon: ""],
+        [record_separator: "\n---\n"]
+      ]
+
+      for term <- pretty_terms(),
+          term <- [term | nested_terms(term)],
+          escape <- [:json, :html_safe, :javascript_safe, :unicode_safe],
+          maps <- [:naive, :strict],
+          sort_keys <- [false, true],
+          opts = [escape: escape, maps: maps, sort_keys: sort_keys],
+          compact = ExJSON.encode!(term, opts),
+          style <- styles do
+        formatter_opts = if style == true, do: [], else: style
+
+        assert ExJSON.encode!(term, [pretty: style] ++ opts) ==
+                 Formatter.pretty_print(compact, formatter_opts)
+      end
+    end
+
+    test "reports the same error as compact encoding, also for terms with two errors" do
+      invalid = [
+        <<0xFF>>,
+        <<1::3>>,
+        self(),
+        %PlainStruct{},
+        %CustomError{},
+        %{<<0xFF>> => 1},
+        %{"a" => <<0xFF>>, "b" => self()},
+        [a: <<0xFF>>, b: self()],
+        %DerivedAll{id: <<0xFF>>, name: self()}
+      ]
+
+      duplicate = [
+        %{:a => 1, "a" => 2},
+        %{:a => <<0xFF>>, "a" => 2, "b" => self()},
+        [a: 1, b: 2, a: 3],
+        OrderedObject.new([{"a", 1}, {:a, <<0xFF>>}])
+      ]
+
+      for {terms, maps} <- [{invalid, :naive}, {invalid ++ duplicate, :strict}],
+          term <- terms,
+          term <- [term | nested_terms(term)],
+          sort_keys <- [false, true],
+          opts = [maps: maps, sort_keys: sort_keys] do
+        assert {:error, _} = error = ExJSON.encode(term, opts)
+        assert ExJSON.encode(term, [pretty: true] ++ opts) == error
+        assert ExJSON.encode_to_iodata(term, [pretty: [indent: "\t"]] ++ opts) == error
+      end
+    end
+
+    test "calls a fragment function once, with the options of compact encoding" do
+      fragment =
+        Fragment.new(fn opts ->
+          send(self(), {:fragment_opts, opts})
+          ~S({"a":[1]})
+        end)
+
+      # The keys have two types, so that maps: :strict must look for duplicates.
+      term = %{:frag => fragment, "z" => 1}
+
+      for opts <- [
+            [],
+            [escape: :html_safe],
+            [maps: :strict],
+            [escape: :html_safe, maps: :strict]
+          ] do
+        compact = ExJSON.encode!(term, opts)
+        assert_received {:fragment_opts, compact_opts}
+
+        assert ExJSON.encode!(term, [pretty: true] ++ opts) == Formatter.pretty_print(compact)
+        assert_received {:fragment_opts, ^compact_opts}
+        refute_received {:fragment_opts, _}
+      end
+    end
+
     test "formats and minimizes binaries, nested iodata, deep nesting, and multiple records" do
       pretty = Formatter.pretty_print(~s({"a":1}{"b":[2,3]}), record_separator: "\n---\n")
       assert pretty == "{\n  \"a\": 1\n}\n---\n{\n  \"b\": [\n    2,\n    3\n  ]\n}"
@@ -696,6 +822,67 @@ defmodule ExJSON.EncodeOptionsAndDeriveTest do
                  ExJSON.encode(%PlainStruct{name: "x", count: 1})
       end
     end
+  end
+
+  defp pretty_terms do
+    [
+      "",
+      "a/b <c> é 😀 \u2028 \"\\\n",
+      0,
+      -256,
+      1.5,
+      nil,
+      true,
+      :atom,
+      [],
+      {},
+      %{},
+      ["a", "b"],
+      ["a", 1, "b", [2], "c"],
+      {1, "two", :three},
+      [{:a, 1}, :b],
+      %{"a" => "x", "b" => 1, "c" => [1, "x"]},
+      %{a: 1, b: "x"},
+      %{:a => 1, "b" => "x", 3 => nil, 1.5 => "y"},
+      Map.new(1..40, &{"k#{&1}", &1}),
+      Map.new(1..40, &{if(rem(&1, 2) == 0, do: &1, else: "k#{&1}"), "v"}),
+      [b: 1, a: "x", c: [d: 2]],
+      OrderedObject.new([]),
+      OrderedObject.new([{"z", 1}, {:a, "x"}, {2, [1]}]),
+      %DerivedAll{id: 1, name: "a/b", inserted_at: ~D[2026-12-21]},
+      %DerivedOnly{id: [1], name: %{x: 1}},
+      %DerivedEmpty{},
+      %DerivedSpecialKeys{"a/b": 1, "x<y": "z", café: nil, _: [2]},
+      Decimal.new("12.34"),
+      %CustomValid{value: 1},
+      Fragment.new(~S({"a":[1,{"b":"c"}],"d":{}})),
+      Fragment.new([" [1, ", "\"x\"] "]),
+      Fragment.new("1 [2]")
+    ] ++ stdlib_encoder_terms()
+  end
+
+  if Code.ensure_loaded?(JSON.Encoder) do
+    defp stdlib_encoder_terms do
+      [%ExJSON.EncoderTestSupport.StdlibDerivedStruct{id: 1, payload: %{"a" => [1, "x"]}}]
+    end
+  else
+    defp stdlib_encoder_terms, do: []
+  end
+
+  # ExJSON.Encoder.Pretty holds the text of the levels 0 to 16 and builds the text of deeper levels.
+  defp nested_terms(term) do
+    deep =
+      Enum.reduce(1..17, term, fn depth, acc ->
+        if rem(depth, 2) == 0, do: [acc, "s"], else: %{"k" => acc, "n" => 1}
+      end)
+
+    [
+      [term, "s", term],
+      %{"k" => term, "n" => 1},
+      [k: "s", l: term],
+      %DerivedAll{id: 1, name: term, inserted_at: "s"},
+      deep
+    ]
   end
 
   if Code.ensure_loaded?(JSON) do

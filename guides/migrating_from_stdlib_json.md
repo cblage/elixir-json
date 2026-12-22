@@ -71,16 +71,16 @@ Representative results from the 10-fixture Benchee suite (`BENCH_INPUTS=all BENC
 
 | Workload | Input | ExJSON avg | Stdlib JSON avg | ExJSON mem | Stdlib JSON mem |
 | --- | --- | ---: | ---: | ---: | ---: |
-| `decode!/1` | Blockchain | 40.23 μs | 57.38 μs | 29.89 KB | 36.37 KB |
-| `decode!/1` | Giphy | 638.69 μs | 783.87 μs | 366.30 KB | 384.94 KB |
-| `decode!/1` | GovTrack | 17.21 ms | 25.54 ms | 6.74 MB | 7.68 MB |
-| `decode!/1` | Pokedex | 197.21 μs | 299.10 μs | 229.03 KB | 280.73 KB |
-| `decode!/1` | UTF-8 escaped | 78.89 μs | 126.88 μs | 52.19 KB | 0.56 KB |
-| `encode!/1` | Blockchain | 27.43 μs | 34.26 μs | 41.68 KB | 81.04 KB |
-| `encode!/1` | Giphy | 336.91 μs | 432.91 μs | 401.22 KB | 852.73 KB |
-| `encode!/1` | GovTrack | 16.41 ms | 21.02 ms | 9.19 MB | 18.68 MB |
-| `encode!/1` | Pokedex | 243.02 μs | 320.29 μs | 302.23 KB | 649.82 KB |
-| `encode_to_iodata!/1` | Pokedex | 146.87 μs | 189.85 μs | 302.14 KB | 649.73 KB |
-| `encode_to_iodata!/1` | JSON Generator | 169.88 μs | 284.89 μs | 343.55 KB | 769.60 KB |
+| `decode!/1` | Blockchain | 37.12 μs | 57.31 μs | 29.89 KB | 36.37 KB |
+| `decode!/1` | Giphy | 669.32 μs | 769.96 μs | 366.30 KB | 384.94 KB |
+| `decode!/1` | GovTrack | 17.43 ms | 23.35 ms | 6.74 MB | 7.68 MB |
+| `decode!/1` | Pokedex | 210.43 μs | 303.42 μs | 229.03 KB | 280.73 KB |
+| `decode!/1` | UTF-8 escaped | 83.74 μs | 131.43 μs | 52.19 KB | 0.56 KB |
+| `encode!/1` | Blockchain | 24.19 μs | 34.81 μs | 46.41 KB | 81.04 KB |
+| `encode!/1` | Giphy | 278.01 μs | 447.07 μs | 459.07 KB | 852.73 KB |
+| `encode!/1` | GovTrack | 18.19 ms | 20.69 ms | 11.89 MB | 18.68 MB |
+| `encode!/1` | Pokedex | 206.73 μs | 335.72 μs | 358.69 KB | 649.82 KB |
+| `encode_to_iodata!/1` | Pokedex | 105.74 μs | 193.00 μs | 358.60 KB | 649.73 KB |
+| `encode_to_iodata!/1` | JSON Generator | 146.91 μs | 290.15 μs | 417.05 KB | 769.60 KB |
 
 See [README.md](../README.md#benchmarks) for all 10 inputs across `decode!/1`, `encode!/1`, and `encode_to_iodata!/1`, and [Migrating from Jason](migrating_from_jason.md) if your codebase also uses `Jason`.

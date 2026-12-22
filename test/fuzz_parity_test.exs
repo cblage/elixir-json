@@ -331,6 +331,7 @@ defmodule ExJSON.FuzzParityTest do
     assert ExJSON.decode!(strict) == term
 
     pretty = ExJSON.encode!(term, pretty: true)
+    assert pretty == Formatter.pretty_print(ExJSON.encode!(term))
     assert {:ok, ^pretty} = ExJSON.encode(term, pretty: true)
     assert IO.iodata_to_binary(ExJSON.encode_to_iodata!(term, pretty: true)) == pretty
     assert ExJSON.decode!(pretty) == term

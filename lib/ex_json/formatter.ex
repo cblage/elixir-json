@@ -66,15 +66,20 @@ defmodule ExJSON.Formatter do
   """
   @spec pretty_print_to_iodata(iodata(), opts()) :: iodata()
   def pretty_print_to_iodata(input, opts \\ []) do
-    parsed = parse_pretty_opts!(opts)
+    pretty_nested_to_iodata(input, 0, parse_pretty_opts!(opts))
+  end
+
+  @doc false
+  def pretty_nested_to_iodata(input, depth, parsed) do
     bin = to_bin(input)
+    depth = if depth == 0, do: :first, else: depth
 
     case parsed do
       fmt_opts(indent: "  ", line: "\n", record: rec, colon: " ") ->
-        pp_default(bin, bin, 0, :first, false, rec)
+        pp_default(bin, bin, 0, depth, false, rec)
 
       _ ->
-        pp_custom(bin, bin, 0, :first, false, parsed)
+        pp_custom(bin, bin, 0, depth, false, parsed)
     end
   end
 
@@ -110,15 +115,13 @@ defmodule ExJSON.Formatter do
   end
 
   @doc false
-  def validate_pretty_opts!(opts) do
-    _ = parse_pretty_opts!(opts)
-    :ok
-  end
+  def separators(fmt_opts(indent: indent, line: line, colon: colon)), do: {indent, line, colon}
 
   defp to_bin(input) when is_binary(input), do: input
   defp to_bin(input), do: :erlang.iolist_to_binary(input)
 
-  defp parse_pretty_opts!(opts) when is_list(opts) do
+  @doc false
+  def parse_pretty_opts!(opts) when is_list(opts) do
     unless Keyword.keyword?(opts) do
       raise ArgumentError, "expected keyword list for pretty options, got: #{inspect(opts)}"
     end
@@ -126,7 +129,7 @@ defmodule ExJSON.Formatter do
     parse_pretty_opts(opts, "  ", "\n", nil, " ")
   end
 
-  defp parse_pretty_opts!(opts) do
+  def parse_pretty_opts!(opts) do
     raise ArgumentError, "expected keyword list for pretty options, got: #{inspect(opts)}"
   end
 

@@ -26,7 +26,7 @@ ExJSON.decode(body,
 
 ## Safe HTML and JavaScript Embedding
 
-The default `:json` escape mode escapes `"`, `\`, and ASCII control characters `0x00..0x1F` per RFC 7159.
+The default `:json` escape mode escapes `"`, `\`, and ASCII control characters `0x00..0x1F` per RFC 8259.
 When injecting encoded JSON into an HTML `<script>` tag, pass `escape: :html_safe` so `/`, `<`, `U+2028`, and `U+2029` are escaped as well:
 
 ```elixir
