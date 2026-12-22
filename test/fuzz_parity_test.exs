@@ -266,6 +266,43 @@ defmodule ExJSON.FuzzParityTest do
     end
   end
 
+  describe "randomized ExJSON.Stream chunk-split round-trip fuzzing" do
+    test "round-trips 80 encoded terms across random 1..19-byte chunk boundaries" do
+      seed0 = :rand.seed_s(:exsss, {515, 616, 717})
+      {terms, rng} = Enum.map_reduce(1..80, seed0, fn _i, r -> gen_term(r, 4) end)
+
+      ndjson = terms |> ExJSON.Stream.encode!(sort_keys: true) |> Enum.into("")
+      assert ExJSON.Stream.decode_many!(ndjson) == terms
+
+      chunks = split_random_chunks(ndjson, rng, [])
+      assert chunks |> ExJSON.Stream.decode!() |> Enum.to_list() == terms
+
+      assert chunks |> ExJSON.Stream.decode() |> Enum.to_list() ==
+               Enum.map(terms, &{:ok, &1})
+
+      max_record_bytes =
+        terms
+        |> ExJSON.Stream.encode!(sort_keys: true, record_separator: "")
+        |> Enum.map(&byte_size/1)
+        |> Enum.max()
+
+      assert chunks
+             |> ExJSON.Stream.decode!(max_buffer_size: max_record_bytes)
+             |> Enum.to_list() == terms
+    end
+  end
+
+  defp split_random_chunks(<<>>, _rng, acc), do: :lists.reverse(acc)
+
+  defp split_random_chunks(bin, rng, acc) do
+    {size, rng} = :rand.uniform_s(19, rng)
+    {insert_empty, rng} = :rand.uniform_s(5, rng)
+    take = min(size, byte_size(bin))
+    <<chunk::binary-size(^take), rest::binary>> = bin
+    next_acc = if insert_empty == 1, do: ["", chunk | acc], else: [chunk | acc]
+    split_random_chunks(rest, rng, next_acc)
+  end
+
   defp assert_encode_opts_parity(term) do
     for mode <- [:html_safe, :javascript_safe, :unicode_safe] do
       encoded = ExJSON.encode!(term, escape: mode)

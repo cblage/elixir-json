@@ -187,7 +187,9 @@ jobs:
               %{"a" => 1} = ExJSON.decode!(~S({"a":1,"a":2}), duplicate_keys: :first)
               {:error, {:duplicate_key, "a"}} = ExJSON.decode(~S({"a":1,"a":2}), duplicate_keys: :error)
               {:error, {:max_depth_exceeded, 1}} = ExJSON.decode("[[1]]", max_depth: 1)
-              [%{"a" => 1}, %{"b" => 2}] = ["{\"a\":", "1}\n{\"b\":2}\n"] |> ExJSON.Stream.decode!() |> Enum.to_list()
+              [%{"a" => 1}, %{"b" => 2}] = ["{\"a\":", "1}\n{\"b\":2}\n"] |> ExJSON.Stream.decode!(max_buffer_size: 32) |> Enum.to_list()
+              [{:error, {:max_buffer_size_exceeded, 4}}] = ["\"abcdef\""] |> ExJSON.Stream.decode(max_buffer_size: 4) |> Enum.to_list()
+              "{\"a\":1}\n{\"b\":2}\n" = [%{a: 1}, %{b: 2}] |> ExJSON.Stream.encode!() |> Enum.join()
 
               if Code.ensure_loaded?(Duration) do
                 "\"PT1H30M\"" = ExJSON.encode!(Duration.new!(hour: 1, minute: 30))

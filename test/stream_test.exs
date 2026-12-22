@@ -173,11 +173,188 @@ defmodule ExJSON.StreamTest do
              ]
     end
 
+    test "enforces exact max_buffer_size across containers, strings, numbers, literals, and large chunks" do
+      # Exact boundary succeeds for containers, strings, numbers, and literals
+      assert [~S({"a":1})] |> ExJSON.Stream.decode!(max_buffer_size: 7) |> Enum.to_list() == [
+               %{"a" => 1}
+             ]
+
+      assert [~S({"a":), "1}"] |> ExJSON.Stream.decode!(max_buffer_size: 7) |> Enum.to_list() == [
+               %{"a" => 1}
+             ]
+
+      assert [~S("a\"")] |> ExJSON.Stream.decode!(max_buffer_size: 5) |> Enum.to_list() == [
+               "a\""
+             ]
+
+      assert ["123", "\n"] |> ExJSON.Stream.decode!(max_buffer_size: 3) |> Enum.to_list() == [123]
+      assert ["7"] |> ExJSON.Stream.decode!(max_buffer_size: 1) |> Enum.to_list() == [7]
+      assert ["true"] |> ExJSON.Stream.decode!(max_buffer_size: 4) |> Enum.to_list() == [true]
+
+      # Large single chunk containing many small records succeeds when each record <= max_buffer_size
+      many_lines = String.duplicate(~S({"a":1}) <> "\n", 200)
+
+      assert [many_lines]
+             |> ExJSON.Stream.decode!(max_buffer_size: 16)
+             |> Enum.to_list()
+             |> length() == 200
+
+      # Exact 1-byte over-limit fails immediately
+      assert [~S({"a":1})] |> ExJSON.Stream.decode(max_buffer_size: 6) |> Enum.to_list() == [
+               {:error, {:max_buffer_size_exceeded, 6}}
+             ]
+
+      assert [~S("a\"")] |> ExJSON.Stream.decode(max_buffer_size: 4) |> Enum.to_list() == [
+               {:error, {:max_buffer_size_exceeded, 4}}
+             ]
+
+      assert ["123", "4"] |> ExJSON.Stream.decode(max_buffer_size: 3) |> Enum.to_list() == [
+               {:error, {:max_buffer_size_exceeded, 3}}
+             ]
+
+      assert ["true"] |> ExJSON.Stream.decode(max_buffer_size: 3) |> Enum.to_list() == [
+               {:error, {:max_buffer_size_exceeded, 3}}
+             ]
+
+      assert [~S({})] |> ExJSON.Stream.decode(max_buffer_size: 1) |> Enum.to_list() == [
+               {:error, {:max_buffer_size_exceeded, 1}}
+             ]
+
+      assert [~S("")] |> ExJSON.Stream.decode(max_buffer_size: 1) |> Enum.to_list() == [
+               {:error, {:max_buffer_size_exceeded, 1}}
+             ]
+
+      # Unbounded adversarial string / flat array streams fail without buffering
+      infinite_str = Stream.concat(["\""], Stream.repeatedly(fn -> "aaaaaaaa" end))
+
+      assert infinite_str
+             |> ExJSON.Stream.decode(max_buffer_size: 32)
+             |> Enum.to_list() == [{:error, {:max_buffer_size_exceeded, 32}}]
+
+      err =
+        assert_raise DecoderError, ~r/maximum buffer size 32 exceeded/, fn ->
+          infinite_str |> ExJSON.Stream.decode!(max_buffer_size: 32) |> Enum.to_list()
+        end
+
+      assert err.reason == {:max_buffer_size_exceeded, 32}
+
+      infinite_arr = Stream.concat(["[1"], Stream.repeatedly(fn -> ",1" end))
+
+      assert infinite_arr
+             |> ExJSON.Stream.decode(max_buffer_size: 20)
+             |> Enum.to_list() == [{:error, {:max_buffer_size_exceeded, 20}}]
+
+      assert {:error, {:max_buffer_size_exceeded, 6}} =
+               ExJSON.Stream.decode_many(~S({"a":1}), max_buffer_size: 6)
+    end
+
     test "validates decode options eagerly when building streams" do
-      assert_raise ArgumentError, fn -> ExJSON.Stream.decode([], max_depth: 0) end
-      assert_raise ArgumentError, fn -> ExJSON.Stream.decode!([], duplicate_keys: :bogus) end
-      assert_raise ArgumentError, fn -> ExJSON.Stream.decode_many("", keys: :bogus) end
-      assert_raise ArgumentError, fn -> ExJSON.Stream.decode_many!("", unknown: true) end
+      for opts <- [
+            [max_depth: 0],
+            [duplicate_keys: :bogus],
+            [max_buffer_size: 0],
+            [max_buffer_size: :bad],
+            [keys: :bogus],
+            [unknown: true],
+            :not_kw
+          ] do
+        assert_raise ArgumentError, fn -> ExJSON.Stream.decode([], opts) end
+        assert_raise ArgumentError, fn -> ExJSON.Stream.decode!([], opts) end
+        assert_raise ArgumentError, fn -> ExJSON.Stream.decode_many("", opts) end
+        assert_raise ArgumentError, fn -> ExJSON.Stream.decode_many!("", opts) end
+      end
+    end
+  end
+
+  describe "ExJSON.Stream.encode/2, encode!/2, encode_to_iodata/2, and encode_to_iodata!/2" do
+    test "lazily encodes terms into NDJSON binaries and iodata with encode options" do
+      items = [%{b: 2, a: 1}, [1, "</script>"], 42, true]
+
+      bins = items |> ExJSON.Stream.encode!(sort_keys: true, escape: :html_safe) |> Enum.to_list()
+
+      assert bins == [
+               ~S({"a":1,"b":2}) <> "\n",
+               ~S([1,"\u003C\/script>"]) <> "\n",
+               "42\n",
+               "true\n"
+             ]
+
+      assert items
+             |> ExJSON.Stream.encode(sort_keys: true, escape: :html_safe)
+             |> Enum.to_list() == Enum.map(bins, &{:ok, &1})
+
+      iodata_list =
+        items
+        |> ExJSON.Stream.encode_to_iodata!(
+          sort_keys: true,
+          escape: :html_safe,
+          record_separator: "\r\n"
+        )
+        |> Enum.to_list()
+
+      assert Enum.map(iodata_list, &IO.iodata_to_binary/1) == [
+               ~S({"a":1,"b":2}) <> "\r\n",
+               ~S([1,"\u003C\/script>"]) <> "\r\n",
+               "42\r\n",
+               "true\r\n"
+             ]
+
+      assert items
+             |> ExJSON.Stream.encode_to_iodata(record_separator: [?\n])
+             |> Enum.map(fn {:ok, io} -> IO.iodata_to_binary(io) end) ==
+               items |> ExJSON.Stream.encode!() |> Enum.to_list()
+
+      # Pretty + encode! round-trips cleanly through ExJSON.Stream.decode!
+      roundtrip =
+        items
+        |> ExJSON.Stream.encode!(pretty: true)
+        |> ExJSON.Stream.decode!()
+        |> Enum.to_list()
+
+      assert roundtrip == [%{"a" => 1, "b" => 2}, [1, "</script>"], 42, true]
+    end
+
+    test "surfaces encoding errors lazily and halts non-bang streams" do
+      bad_utf8 = [%{ok: 1}, <<0xFF>>, %{never: 2}]
+
+      assert [{:ok, ~S({"ok":1}) <> "\n"}, {:error, :invalid_utf8}] =
+               bad_utf8 |> ExJSON.Stream.encode() |> Enum.to_list()
+
+      assert [{:ok, _}, {:error, :invalid_utf8}] =
+               bad_utf8 |> ExJSON.Stream.encode_to_iodata() |> Enum.to_list()
+
+      assert [~S({"ok":1}) <> "\n"] = bad_utf8 |> ExJSON.Stream.encode!() |> Enum.take(1)
+
+      assert_raise ExJSON.Encoder.Error, fn ->
+        bad_utf8 |> ExJSON.Stream.encode!() |> Enum.to_list()
+      end
+
+      assert_raise ExJSON.Encoder.Error, fn ->
+        bad_utf8 |> ExJSON.Stream.encode_to_iodata!() |> Enum.to_list()
+      end
+
+      bad_term = [1, self(), 2]
+
+      assert [{:ok, "1\n"}, {:error, %Protocol.UndefinedError{protocol: ExJSON.Encoder}}] =
+               bad_term |> ExJSON.Stream.encode() |> Enum.to_list()
+
+      assert_raise Protocol.UndefinedError, fn ->
+        bad_term |> ExJSON.Stream.encode!() |> Enum.to_list()
+      end
+
+      # Eager option validation
+      for opts <- [
+            [record_separator: 123],
+            [record_separator: [:not_iodata]],
+            [escape: :bogus],
+            [unknown: true],
+            :not_kw
+          ] do
+        assert_raise ArgumentError, fn -> ExJSON.Stream.encode([], opts) end
+        assert_raise ArgumentError, fn -> ExJSON.Stream.encode!([], opts) end
+        assert_raise ArgumentError, fn -> ExJSON.Stream.encode_to_iodata([], opts) end
+        assert_raise ArgumentError, fn -> ExJSON.Stream.encode_to_iodata!([], opts) end
+      end
     end
   end
 end

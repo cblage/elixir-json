@@ -32,8 +32,8 @@ defmodule ExJSON.Encoder.Options do
 
   @spec encode(term(), keyword()) :: {:ok, binary()} | {:error, term()}
   def encode(term, opts) do
-    {escape, maps, pretty} = parse_opts!(opts)
-    {:ok, :erlang.iolist_to_binary(do_encode_iodata(term, escape, maps, pretty))}
+    parsed = parse_opts!(opts)
+    {:ok, :erlang.iolist_to_binary(do_encode_parsed(term, parsed))}
   catch
     :throw, {:ex_json_encode_error, reason} -> {:error, reason}
     :error, %Protocol.UndefinedError{protocol: ExJSON.Encoder} = e -> {:error, e}
@@ -41,8 +41,8 @@ defmodule ExJSON.Encoder.Options do
 
   @spec encode!(term(), keyword()) :: binary()
   def encode!(term, opts) do
-    {escape, maps, pretty} = parse_opts!(opts)
-    :erlang.iolist_to_binary(do_encode_iodata(term, escape, maps, pretty))
+    parsed = parse_opts!(opts)
+    :erlang.iolist_to_binary(do_encode_parsed(term, parsed))
   catch
     :throw, {:ex_json_encode_error, reason} ->
       raise ExJSON.Encoder.Error, error_info: reason
@@ -50,8 +50,8 @@ defmodule ExJSON.Encoder.Options do
 
   @spec encode_to_iodata(term(), keyword()) :: {:ok, iodata()} | {:error, term()}
   def encode_to_iodata(term, opts) do
-    {escape, maps, pretty} = parse_opts!(opts)
-    {:ok, do_encode_iodata(term, escape, maps, pretty)}
+    parsed = parse_opts!(opts)
+    {:ok, do_encode_parsed(term, parsed)}
   catch
     :throw, {:ex_json_encode_error, reason} -> {:error, reason}
     :error, %Protocol.UndefinedError{protocol: ExJSON.Encoder} = e -> {:error, e}
@@ -59,23 +59,45 @@ defmodule ExJSON.Encoder.Options do
 
   @spec encode_to_iodata!(term(), keyword()) :: iodata()
   def encode_to_iodata!(term, opts) do
-    {escape, maps, pretty} = parse_opts!(opts)
-    do_encode_iodata(term, escape, maps, pretty)
+    parsed = parse_opts!(opts)
+    do_encode_parsed(term, parsed)
   catch
     :throw, {:ex_json_encode_error, reason} ->
       raise ExJSON.Encoder.Error, error_info: reason
   end
 
-  defp parse_opts!(opts) when is_list(opts) do
+  @doc false
+  @spec parse_opts!(keyword()) :: :default | {atom(), atom(), term(), term()}
+  def parse_opts!([]), do: :default
+
+  def parse_opts!(opts) when is_list(opts) do
     unless Keyword.keyword?(opts) do
       raise ArgumentError, "expected keyword list of encode options, got: #{inspect(opts)}"
     end
 
-    parse_opts_loop(opts, :json, :naive, false, false)
+    case parse_opts_loop(opts, :json, :naive, false, false) do
+      {:json, :naive, false} -> :default
+      {:json, :naive, pretty} -> {:json, :naive, pretty, Helpers.check_pattern()}
+      {:html_safe, maps, pretty} -> {:html_safe, maps, pretty, html_check_pattern()}
+      {escape, maps, pretty} -> {escape, maps, pretty, Helpers.check_pattern()}
+    end
   end
 
-  defp parse_opts!(opts) do
+  def parse_opts!(opts) do
     raise ArgumentError, "expected keyword list of encode options, got: #{inspect(opts)}"
+  end
+
+  @doc false
+  def encode_iodata_parsed(term, :default, cc) do
+    Helpers.encode_iodata(term, cc)
+  end
+
+  def encode_iodata_parsed(term, {:json, :naive, pretty, cc}, _default_cc) do
+    term |> Helpers.encode_iodata(cc) |> maybe_pretty(pretty)
+  end
+
+  def encode_iodata_parsed(term, {escape, maps, pretty, cc}, _default_cc) do
+    term |> encode_value({escape, maps, cc}) |> maybe_pretty(pretty)
   end
 
   defp parse_opts_loop([{:escape, mode} | rest], _escape, maps, pretty, sort_keys) do
@@ -152,16 +174,14 @@ defmodule ExJSON.Encoder.Options do
     end
   end
 
-  defp do_encode_iodata(term, :json, :naive, pretty) do
-    term |> Helpers.encode_iodata_default() |> maybe_pretty(pretty)
+  defp do_encode_parsed(term, :default), do: Helpers.encode_iodata_default(term)
+
+  defp do_encode_parsed(term, {:json, :naive, pretty, cc}) do
+    term |> Helpers.encode_iodata(cc) |> maybe_pretty(pretty)
   end
 
-  defp do_encode_iodata(term, :html_safe, maps, pretty) do
-    term |> encode_value({:html_safe, maps, html_check_pattern()}) |> maybe_pretty(pretty)
-  end
-
-  defp do_encode_iodata(term, escape, maps, pretty) do
-    term |> encode_value({escape, maps, Helpers.check_pattern()}) |> maybe_pretty(pretty)
+  defp do_encode_parsed(term, {escape, maps, pretty, cc}) do
+    term |> encode_value({escape, maps, cc}) |> maybe_pretty(pretty)
   end
 
   defp maybe_pretty(io, false), do: io
