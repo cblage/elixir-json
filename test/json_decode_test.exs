@@ -294,6 +294,44 @@ defmodule JSONDecodeTest do
              }
     end
 
+    test "string scans return constructed values and exact error positions for runs of 0..60 bytes" do
+      stops = [
+        {"", ""},
+        {"\\\"", "\""},
+        {"\\\\", "\\"},
+        {"\\n", "\n"},
+        {"\\u001f", <<0x1F>>},
+        {"!", "!"},
+        {"#", "#"},
+        {"[", "["},
+        {"]", "]"},
+        {<<0x7F>>, <<0x7F>>},
+        {"é", "é"}
+      ]
+
+      for {json_prefix, prefix} <- [{"", ""}, {"\\n", "\n"}, {"é", "é"}], len <- 0..60 do
+        run = String.duplicate("a", len)
+
+        for {json_stop, stop} <- stops do
+          json = "\"" <> json_prefix <> run <> json_stop <> run <> "\""
+          value = prefix <> run <> stop <> run
+
+          assert ExJSON.decode(json) == {:ok, value}
+
+          assert ExJSON.decode("{\"k\":#{json},#{json}:[#{json}]}") ==
+                   {:ok, %{"k" => value, value => [value]}}
+        end
+
+        for bad <- [<<0x00>>, <<0x1F>>, "\n", <<0x80>>, <<0xFF>>],
+            open <- ["", "[", "{\"k\":", "{"] do
+          rest = bad <> run <> "\""
+
+          assert ExJSON.decode(open <> "\"" <> json_prefix <> run <> rest) ==
+                   {:error, {:unexpected_token, rest}}
+        end
+      end
+    end
+
     test "preserves last-key-wins on duplicate keys across small and large objects" do
       assert ExJSON.decode!(~s({"a":1,"a":2})) == %{"a" => 2}
       assert ExJSON.decode!(~s({"a":1,"b":2,"a":3})) == %{"a" => 3, "b" => 2}

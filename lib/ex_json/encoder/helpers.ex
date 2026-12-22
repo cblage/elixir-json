@@ -17,8 +17,8 @@ defmodule ExJSON.Encoder.Helpers do
   # Borrow-free 56-bit SWAR constants, space-padding masks, and 0..255 integer literal tables.
   @low7 0x7F7F7F7F7F7F7F
   @high7 0x80808080808080
-  @add60_7 0x60606060606060
-  @quot7 0x22222222222222
+  @flip2_7 0x02020202020202
+  @add5f_7 0x5F5F5F5F5F5F5F
   @bslh7 0x5C5C5C5C5C5C5C
   @sl_shift 29
   @sl_mask 0x1FFFFFFF
@@ -481,38 +481,29 @@ defmodule ExJSON.Encoder.Helpers do
     if sz <= 7 do
       w = :binary.decode_unsigned(binary) ||| elem(@m_pad, sz)
 
-      if (w &&& @high7) == 0 and
-           (w + @add60_7 &&& bxor(w, @quot7) + @low7 &&& bxor(w, @bslh7) + @low7 &&& @high7) ==
-             @high7 do
+      if (bxor(w, @flip2_7) + @add5f_7 &&& bxor(w, @bslh7) + @low7 &&& @high7) == @high7 do
         binary
       else
-        escape_long(binary, sz, cc)
+        escape_long(binary, cc)
       end
     else
-      escape_long(binary, sz, cc)
+      escape_long(binary, cc)
     end
   end
 
-  # Strings >= 28 bytes bypass the 162-pattern :binary.match/2 scan via register-pinned 2-arg SWAR;
-  # 8..27-byte strings keep zero-allocation :binary.match/2 so short-string payloads avoid match-state churn.
-  defp escape_long(binary, sz, cc) when sz >= 28 do
+  # Register-pinned 2-arg SWAR: 28-byte blocks, at most one 14-byte and one 7-byte step, then the
+  # last 1..6 bytes as one space-padded word. A call allocates a 40-byte match context, which the
+  # 162-pattern :binary.match/2 does not, but it takes less time even on 8..27-byte strings.
+  defp escape_long(binary, cc) do
     case scan_ascii28(binary, 0) do
       :ok -> binary
       pos -> escape_hit(binary, pos, cc)
     end
   end
 
-  defp escape_long(binary, _sz, cc) do
-    case :binary.match(binary, cc) do
-      :nomatch -> binary
-      {pos, 1} -> escape_hit(binary, pos, cc)
-    end
-  end
-
   defp scan_ascii28(<<w1::56, w2::56, w3::56, w4::56, rest::binary>>, pos) do
-    if ((w1 ||| w2 ||| w3 ||| w4) &&& @high7) == 0 and
-         (swar_ascii_mask7(w1) &&& swar_ascii_mask7(w2) &&&
-            swar_ascii_mask7(w3) &&& swar_ascii_mask7(w4) &&& @high7) == @high7 do
+    if (swar_ascii_mask7(w1) &&& swar_ascii_mask7(w2) &&&
+          swar_ascii_mask7(w3) &&& swar_ascii_mask7(w4) &&& @high7) == @high7 do
       scan_ascii28(rest, pos + 28)
     else
       bad_pos28(w1, w2, w3, w4, pos)
@@ -522,8 +513,7 @@ defmodule ExJSON.Encoder.Helpers do
   defp scan_ascii28(bin, pos), do: scan_ascii14_once(bin, pos)
 
   defp scan_ascii14_once(<<w1::56, w2::56, rest::binary>>, pos) do
-    if ((w1 ||| w2) &&& @high7) == 0 and
-         (swar_ascii_mask7(w1) &&& swar_ascii_mask7(w2) &&& @high7) == @high7 do
+    if (swar_ascii_mask7(w1) &&& swar_ascii_mask7(w2) &&& @high7) == @high7 do
       scan_ascii7_once(rest, pos + 14)
     else
       bad_pos14(w1, w2, pos)
@@ -533,7 +523,7 @@ defmodule ExJSON.Encoder.Helpers do
   defp scan_ascii14_once(bin, pos), do: scan_ascii7_once(bin, pos)
 
   defp scan_ascii7_once(<<w::56, rest::binary>>, pos) do
-    if safe_ascii7?(w) do
+    if (swar_ascii_mask7(w) &&& @high7) == @high7 do
       scan_ascii_tail(rest, pos + 7)
     else
       bad_pos7(w, pos, 48)
@@ -542,12 +532,19 @@ defmodule ExJSON.Encoder.Helpers do
 
   defp scan_ascii7_once(bin, pos), do: scan_ascii_tail(bin, pos)
 
-  defp scan_ascii_tail(<<c, rest::binary>>, pos)
-       when c >= 0x20 and c < 0x80 and c != ?" and c != ?\\,
-       do: scan_ascii_tail(rest, pos + 1)
-
   defp scan_ascii_tail(<<>>, _pos), do: :ok
-  defp scan_ascii_tail(_, pos), do: pos
+
+  for bits <- 8..48//8 do
+    pad = (0x20202020202020 >>> bits) <<< bits
+
+    defp scan_ascii_tail(<<w::unquote(bits)>>, pos) do
+      if (swar_ascii_mask7(w ||| unquote(pad)) &&& @high7) == @high7 do
+        :ok
+      else
+        bad_pos7(w, pos, unquote(bits - 8))
+      end
+    end
+  end
 
   defp bad_pos28(w1, w2, w3, w4, pos) do
     cond do
@@ -591,9 +588,8 @@ defmodule ExJSON.Encoder.Helpers do
   # Single-pass SWAR escaping for large ASCII-escape tails (< 512 MiB); packs {start, len} into
   # one fixnum so the 3-argument inner loops keep match-context reuse and SWAR words in X registers.
   defp escape_swar_28(<<w1::56, w2::56, w3::56, w4::56, rest::binary>> = bin, orig, sl) do
-    if ((w1 ||| w2 ||| w3 ||| w4) &&& @high7) == 0 and
-         (swar_ascii_mask7(w1) &&& swar_ascii_mask7(w2) &&&
-            swar_ascii_mask7(w3) &&& swar_ascii_mask7(w4) &&& @high7) == @high7 do
+    if (swar_ascii_mask7(w1) &&& swar_ascii_mask7(w2) &&&
+          swar_ascii_mask7(w3) &&& swar_ascii_mask7(w4) &&& @high7) == @high7 do
       escape_swar_28(rest, orig, sl + 28)
     else
       escape_swar_14(bin, orig, sl)
@@ -603,8 +599,7 @@ defmodule ExJSON.Encoder.Helpers do
   defp escape_swar_28(bin, orig, sl), do: escape_swar_14(bin, orig, sl)
 
   defp escape_swar_14(<<w1::56, w2::56, rest::binary>> = bin, orig, sl) do
-    if ((w1 ||| w2) &&& @high7) == 0 and
-         (swar_ascii_mask7(w1) &&& swar_ascii_mask7(w2) &&& @high7) == @high7 do
+    if (swar_ascii_mask7(w1) &&& swar_ascii_mask7(w2) &&& @high7) == @high7 do
       escape_swar_7(rest, orig, sl >>> @sl_shift, (sl &&& @sl_mask) + 14)
     else
       escape_swar_7(bin, orig, sl >>> @sl_shift, sl &&& @sl_mask)
@@ -615,7 +610,7 @@ defmodule ExJSON.Encoder.Helpers do
     do: escape_swar_7(bin, orig, sl >>> @sl_shift, sl &&& @sl_mask)
 
   defp escape_swar_7(<<w::56, rest::binary>> = bin, orig, start, len) do
-    if (w &&& @high7) == 0 and (swar_ascii_mask7(w) &&& @high7) == @high7 do
+    if (swar_ascii_mask7(w) &&& @high7) == @high7 do
       escape_swar_7(rest, orig, start, len + 7)
     else
       escape_swar_tail(bin, orig, start, len)
@@ -820,18 +815,22 @@ defmodule ExJSON.Encoder.Helpers do
   defp slice_io(orig, start, len), do: binary_part(orig, start, len)
 
   defp safe_ascii7?(w) do
-    (w &&& @high7) == 0 and (swar_ascii_mask7(w) &&& @high7) == @high7
+    (bxor(w, @flip2_7) + @add5f_7 &&& bxor(w, @bslh7) + @low7 &&& @high7) == @high7
   end
 
+  # For a byte b < 0x80, bxor(b, 2) is below 0x21 only when b is a control byte or `"`, so one add
+  # checks both; the second term checks `\`. The lowest byte >= 0x80 of a word gets no carry and never
+  # has the high bit set in both terms, so the mask also rejects every non-ASCII word. The compiler
+  # does not inline a call that is nested in an inlined function, so escape_inner/2, safe_ascii7?/1,
+  # and swar_utf8_safe7/1 write this expression out.
   defp swar_ascii_mask7(w) do
-    w + @add60_7 &&& bxor(w, @quot7) + @low7 &&& bxor(w, @bslh7) + @low7
+    bxor(w, @flip2_7) + @add5f_7 &&& bxor(w, @bslh7) + @low7
   end
 
   defp swar_utf8_safe7(w) do
     w_low = w &&& @low7
 
-    ((w_low + @add60_7 &&& bxor(w_low, @quot7) + @low7 &&& bxor(w_low, @bslh7) + @low7) ||| w) &&&
-      @high7
+    ((bxor(w_low, @flip2_7) + @add5f_7 &&& bxor(w_low, @bslh7) + @low7) ||| w) &&& @high7
   end
 
   defp escape_bulk(binary, pos) do

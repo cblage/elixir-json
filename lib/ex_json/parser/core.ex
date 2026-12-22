@@ -14,6 +14,8 @@ defmodule ExJSON.Parser.Core do
   @add60_7 0x60606060606060
   @quot7 0x22222222222222
   @bslh7 0x5C5C5C5C5C5C5C
+  @flip2_7 0x02020202020202
+  @add5f_7 0x5F5F5F5F5F5F5F
   @seg_limit 0x8000000
   @seg_mask27 0x7FFFFFF
   @seg_esc_lit {"/", "\n", "\"", "\\", "\t", "\r", "\b", "\f", "//"}
@@ -343,11 +345,10 @@ defmodule ExJSON.Parser.Core do
   defp scan_str_obj(bin, orig, start, len, key, acc, cnt, stk),
     do: scan_str_obj_tail(bin, orig, start, len, key, acc, cnt, stk)
 
+  # The same two-term mask as `swar_ascii_mask7/1` in `ExJSON.Parser.String`.
   defp scan_str_obj_14(<<w1::56, w2::56, rest::binary>> = bin, orig, s, len, key, acc, cnt, stk) do
-    if ((w1 ||| w2) &&& @high7) == 0 and
-         (w1 + @add60_7 &&& bxor(w1, @quot7) + @low7 &&& bxor(w1, @bslh7) + @low7 &&&
-            (w2 + @add60_7 &&& bxor(w2, @quot7) + @low7 &&& bxor(w2, @bslh7) + @low7) &&&
-            @high7) == @high7 do
+    if (bxor(w1, @flip2_7) + @add5f_7 &&& bxor(w1, @bslh7) + @low7 &&&
+          (bxor(w2, @flip2_7) + @add5f_7 &&& bxor(w2, @bslh7) + @low7) &&& @high7) == @high7 do
       scan_str_obj_14(rest, orig, s, len + 14, key, acc, cnt, stk)
     else
       scan_str_obj(bin, orig, s, len, key, acc, cnt, stk)

@@ -13,6 +13,8 @@ defmodule ExJSON.Parser.String do
   @add60_7 0x60606060606060
   @quot7 0x22222222222222
   @bslh7 0x5C5C5C5C5C5C5C
+  @flip2_7 0x02020202020202
+  @add5f_7 0x5F5F5F5F5F5F5F
   @sl_shift 29
   @sl_mask 0x1FFFFFFF
   @sl_limit 0x20000000
@@ -492,12 +494,14 @@ defmodule ExJSON.Parser.String do
   defp swar_utf8_safe7(w) do
     w_low = w &&& @low7
 
-    ((w_low + @add60_7 &&& bxor(w_low, @quot7) + @low7 &&& bxor(w_low, @bslh7) + @low7) ||| w) &&&
-      @high7
+    ((bxor(w_low, @flip2_7) + @add5f_7 &&& bxor(w_low, @bslh7) + @low7) ||| w) &&& @high7
   end
 
+  # For a byte b < 0x80, bxor(b, 2) is below 0x21 only when b is a control byte or `"`, so one add
+  # checks both; the second term checks `\`. The lowest byte >= 0x80 of a word gets no carry and never
+  # has the high bit set in both terms, so the mask also rejects every non-ASCII word.
   defp swar_ascii_mask7(w) do
-    w + @add60_7 &&& bxor(w, @quot7) + @low7 &&& bxor(w, @bslh7) + @low7
+    bxor(w, @flip2_7) + @add5f_7 &&& bxor(w, @bslh7) + @low7
   end
 
   defp scan_esc_low_surr(<<?\\, ?u, e, f, g, h, rest::binary>>, orig, pos, acc, high, utf8?) do
@@ -701,8 +705,7 @@ defmodule ExJSON.Parser.String do
   end
 
   defp scan_esc_ascii14(<<w1::56, w2::56, rest::binary>> = bin, orig, sl, acc) do
-    if ((w1 ||| w2) &&& @high7) == 0 and
-         (swar_ascii_mask7(w1) &&& swar_ascii_mask7(w2) &&& @high7) == @high7 do
+    if (swar_ascii_mask7(w1) &&& swar_ascii_mask7(w2) &&& @high7) == @high7 do
       scan_esc_ascii28(rest, orig, sl + 14, acc)
     else
       scan_esc_ascii7(bin, orig, sl >>> @sl_shift, sl &&& @sl_mask, acc)
@@ -713,9 +716,8 @@ defmodule ExJSON.Parser.String do
     do: scan_esc_ascii7(bin, orig, sl >>> @sl_shift, sl &&& @sl_mask, acc)
 
   defp scan_esc_ascii28(<<w1::56, w2::56, w3::56, w4::56, rest::binary>> = bin, orig, sl, acc) do
-    if ((w1 ||| w2 ||| w3 ||| w4) &&& @high7) == 0 and
-         (swar_ascii_mask7(w1) &&& swar_ascii_mask7(w2) &&&
-            swar_ascii_mask7(w3) &&& swar_ascii_mask7(w4) &&& @high7) == @high7 do
+    if (swar_ascii_mask7(w1) &&& swar_ascii_mask7(w2) &&&
+          swar_ascii_mask7(w3) &&& swar_ascii_mask7(w4) &&& @high7) == @high7 do
       scan_esc_ascii28(rest, orig, sl + 28, acc)
     else
       scan_esc_ascii14_once(bin, orig, sl, acc)
@@ -726,8 +728,7 @@ defmodule ExJSON.Parser.String do
     do: scan_esc_ascii14_once(bin, orig, sl, acc)
 
   defp scan_esc_ascii14_once(<<w1::56, w2::56, rest::binary>> = bin, orig, sl, acc) do
-    if ((w1 ||| w2) &&& @high7) == 0 and
-         (swar_ascii_mask7(w1) &&& swar_ascii_mask7(w2) &&& @high7) == @high7 do
+    if (swar_ascii_mask7(w1) &&& swar_ascii_mask7(w2) &&& @high7) == @high7 do
       scan_esc_ascii7(rest, orig, sl >>> @sl_shift, (sl &&& @sl_mask) + 14, acc)
     else
       scan_esc_ascii7(bin, orig, sl >>> @sl_shift, sl &&& @sl_mask, acc)
