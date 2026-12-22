@@ -6,11 +6,23 @@ All notable changes to `json` (`ExJSON`) are documented in this file.
 
 ### Performance
 
-- Sped up `decode!/1` by 3.5x over 2.0.1, with 72% less memory, on `Canada`, a new benchmark input with 111,080 decimals.
-  2.0.1 needed twice as long as stdlib `JSON` for this input, and 2.0.2 is 1.76x faster than stdlib `JSON`.
+- Sped up `decode!/1` by 3.7x over 2.0.1, with 72% less memory, on `Canada`, a new benchmark input with 111,080 decimals.
+  2.0.1 needed twice as long as stdlib `JSON` for this input, and 2.0.2 is 1.88x faster than stdlib `JSON`.
 - Negative numbers, decimals with 17 or more digits, numbers with an exponent, and integers with 19 to 35 digits now decode 2x to 10x faster than in 2.0.1, also with `decode/2` options (`floats: :decimals` is unchanged).
   The decoder reads them in the same loop as all other values, and converts most of these decimals without `:erlang.binary_to_float/1`.
 - Decimals with one or two digits after the point take about 5% longer in arrays than in 2.0.1.
+- Strings with quotes, backslashes, line breaks, other control characters, accents, or emoji are now faster to decode and to encode.
+  Up to about 100 bytes, most kinds decode 1.4x to 4.8x faster than in 2.0.1, and encode 1.2x to 7.6x faster.
+  2.0.1 needed more than twice as long as stdlib `JSON` or `Jason` for some of these strings, and 2.0.2 is faster than both or about equal.
+- Longer strings that contain JSON decode about 2.7x faster and encode 3.5x to 4.2x faster, and longer strings that contain HTML decode 1.8x to 2.3x faster and encode 2.3x to 2.9x faster.
+- Some kinds of strings take up to 22% longer than in 2.0.1.
+  When encoding, these are lists of short Japanese text with ASCII letters, a short line before a long text, and some texts with a line break every 30 to 60 bytes.
+  When decoding, these are hundreds of `\uXXXX` escapes in a row and long Greek text with many accents.
+  Stdlib `JSON` is still up to 15% faster for `encode_to_iodata!/1` of long texts with a line break every 30 to 40 bytes.
+- Inputs with many of these strings need up to 35% more heap memory, for example `Issue 90` 11% more to decode and 22% more to encode.
+  The memory columns of the benchmark tables go up more than this, because Benchee does not count the memory that the C functions of the runtime allocate, and 2.0.1 used these functions for such strings.
+- An error in a very long string takes longer to report, because the decoder reads the string again to find the exact position.
+  At the end of a string of 2 MB, it takes up to 5 ms for normal text and 34 ms for text with only `\uXXXX` pairs.
 
 ### Documentation
 

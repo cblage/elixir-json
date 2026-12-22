@@ -90,16 +90,16 @@ Representative results from the 11-fixture Benchee suite (`BENCH_INPUTS=all BENC
 
 | Workload | Input | ExJSON | Jason | ExJSON mem | Jason mem |
 | --- | --- | ---: | ---: | ---: | ---: |
-| `decode!/1` (avg) | Blockchain | 36.58 μs | 78.27 μs | 27.74 KB | 51.63 KB |
-| `decode!/1` (avg) | Canada | 10.13 ms | 26.03 ms | 7.65 MB | 11.04 MB |
-| `decode!/1` (avg) | Giphy | 639.86 μs | 1,010.12 μs | 365.29 KB | 690.55 KB |
-| `decode!/1` (avg) | GovTrack | 16.89 ms | 31.26 ms | 6.73 MB | 11.69 MB |
-| `decode!/1` (avg) | Pokedex | 181.12 μs | 427.65 μs | 223.23 KB | 390.03 KB |
-| `encode!/1` (avg) | GovTrack | 13.06 ms | 33.46 ms | 11.89 MB | 18.90 MB |
-| `encode!/1` (avg) | Pokedex | 205.57 μs | 532.97 μs | 358.69 KB | 659.05 KB |
-| `encode_to_iodata!/1` (avg) | Pokedex | 116.87 μs | 365.75 μs | 358.60 KB | 658.96 KB |
-| `Formatter.pretty_print` (median) | Pokedex | 553 μs | 3,828 μs | — | — |
-| `encode!` `pretty: true` (median) | Pokedex | 267 μs | 5,271 μs | — | — |
-| `encode!` `maps: :strict` (median) | Pokedex | 255 μs | 981 μs | — | — |
+| `decode!/1` (avg) | Blockchain | 36.75 μs | 77.93 μs | 27.74 KB | 51.63 KB |
+| `decode!/1` (avg) | Canada | 9.63 ms | 26.63 ms | 7.65 MB | 11.04 MB |
+| `decode!/1` (avg) | Giphy | 473.17 μs | 1,005.30 μs | 534.04 KB | 690.55 KB |
+| `decode!/1` (avg) | GovTrack | 15.66 ms | 30.39 ms | 6.96 MB | 11.69 MB |
+| `decode!/1` (avg) | Pokedex | 183.81 μs | 424.35 μs | 222.35 KB | 390.03 KB |
+| `encode!/1` (avg) | GovTrack | 14.32 ms | 32.11 ms | 12.06 MB | 18.90 MB |
+| `encode!/1` (avg) | Pokedex | 202.23 μs | 550.53 μs | 357.54 KB | 659.05 KB |
+| `encode_to_iodata!/1` (avg) | Pokedex | 99.91 μs | 385.33 μs | 357.48 KB | 658.96 KB |
+| `Formatter.pretty_print` (median) | Pokedex | 549 μs | 3,836 μs | — | — |
+| `encode!` `pretty: true` (median) | Pokedex | 247 μs | 5,555 μs | — | — |
+| `encode!` `maps: :strict` (median) | Pokedex | 219 μs | 996 μs | — | — |
 
 See [README.md](../README.md#benchmarks) for the full 11-input and 16-workload tables, and [Migrating from Elixir Stdlib JSON](migrating_from_stdlib_json.md) if you are migrating from Elixir 1.18+ `JSON`.
