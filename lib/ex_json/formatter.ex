@@ -171,6 +171,18 @@ defmodule ExJSON.Formatter do
   # Default pretty-printer ("  ", "\n", " "): zero-closure forward iodata with precomputed literals.
   defp pp_default(<<>>, _orig, _pos, _depth, _empty, _rec), do: []
 
+  defp pp_default(<<?", rest::binary>>, orig, pos, :first, _empty, rec) do
+    {after_str, next_pos} = skip_str(rest, pos + 1)
+    str_bin = binary_part(orig, pos, next_pos - pos)
+    [str_bin | pp_default(after_str, orig, next_pos, 0, false, rec)]
+  end
+
+  defp pp_default(<<?", rest::binary>>, orig, pos, 0, _empty, rec) do
+    {after_str, next_pos} = skip_str(rest, pos + 1)
+    str_bin = binary_part(orig, pos, next_pos - pos)
+    [rec, str_bin | pp_default(after_str, orig, next_pos, 0, false, rec)]
+  end
+
   defp pp_default(<<?", rest::binary>>, orig, pos, depth, empty, rec) do
     {after_str, next_pos} = skip_str(rest, pos + 1)
     str_bin = binary_part(orig, pos, next_pos - pos)
@@ -257,6 +269,18 @@ defmodule ExJSON.Formatter do
     pp_default(rest, orig, pos + 1, depth, empty, rec)
   end
 
+  defp pp_default(<<_, rest::binary>>, orig, pos, :first, _empty, rec) do
+    {after_tok, next_pos} = skip_atom(rest, pos + 1)
+    tok_bin = binary_part(orig, pos, next_pos - pos)
+    [tok_bin | pp_default(after_tok, orig, next_pos, 0, false, rec)]
+  end
+
+  defp pp_default(<<_, rest::binary>>, orig, pos, 0, _empty, rec) do
+    {after_tok, next_pos} = skip_atom(rest, pos + 1)
+    tok_bin = binary_part(orig, pos, next_pos - pos)
+    [rec, tok_bin | pp_default(after_tok, orig, next_pos, 0, false, rec)]
+  end
+
   defp pp_default(<<_, rest::binary>>, orig, pos, depth, empty, rec) do
     {after_tok, next_pos} = skip_atom(rest, pos + 1)
     tok_bin = binary_part(orig, pos, next_pos - pos)
@@ -270,6 +294,18 @@ defmodule ExJSON.Formatter do
 
   # Custom pretty-printer supporting arbitrary :indent, :line_separator, :record_separator, :after_colon.
   defp pp_custom(<<>>, _orig, _pos, _depth, _empty, _opts), do: []
+
+  defp pp_custom(<<?", rest::binary>>, orig, pos, :first, _empty, opts) do
+    {after_str, next_pos} = skip_str(rest, pos + 1)
+    str_bin = binary_part(orig, pos, next_pos - pos)
+    [str_bin | pp_custom(after_str, orig, next_pos, 0, false, opts)]
+  end
+
+  defp pp_custom(<<?", rest::binary>>, orig, pos, 0, _empty, opts) do
+    {after_str, next_pos} = skip_str(rest, pos + 1)
+    str_bin = binary_part(orig, pos, next_pos - pos)
+    [fmt_opts(opts, :record), str_bin | pp_custom(after_str, orig, next_pos, 0, false, opts)]
+  end
 
   defp pp_custom(<<?", rest::binary>>, orig, pos, depth, empty, opts) do
     {after_str, next_pos} = skip_str(rest, pos + 1)
@@ -345,6 +381,18 @@ defmodule ExJSON.Formatter do
     pp_custom(rest, orig, pos + 1, depth, empty, opts)
   end
 
+  defp pp_custom(<<_, rest::binary>>, orig, pos, :first, _empty, opts) do
+    {after_tok, next_pos} = skip_atom(rest, pos + 1)
+    tok_bin = binary_part(orig, pos, next_pos - pos)
+    [tok_bin | pp_custom(after_tok, orig, next_pos, 0, false, opts)]
+  end
+
+  defp pp_custom(<<_, rest::binary>>, orig, pos, 0, _empty, opts) do
+    {after_tok, next_pos} = skip_atom(rest, pos + 1)
+    tok_bin = binary_part(orig, pos, next_pos - pos)
+    [fmt_opts(opts, :record), tok_bin | pp_custom(after_tok, orig, next_pos, 0, false, opts)]
+  end
+
   defp pp_custom(<<_, rest::binary>>, orig, pos, depth, empty, opts) do
     {after_tok, next_pos} = skip_atom(rest, pos + 1)
     tok_bin = binary_part(orig, pos, next_pos - pos)
@@ -366,6 +414,17 @@ defmodule ExJSON.Formatter do
   defp min_scan(<<>>, _orig, _start, 0, _depth, _rec), do: []
   defp min_scan(<<>>, orig, start, len, _depth, _rec), do: binary_part(orig, start, len)
 
+  defp min_scan(<<?", rest::binary>>, orig, start, len, :first, rec) do
+    {after_str, next_pos} = skip_str(rest, start + len + 1)
+    min_scan(after_str, orig, start, next_pos - start, 0, rec)
+  end
+
+  defp min_scan(<<?", rest::binary>>, orig, start, len, 0, rec) do
+    next_start = start + len
+    {after_str, next_pos} = skip_str(rest, next_start + 1)
+    min_emit_rec(orig, start, len, rec, after_str, next_start, next_pos - next_start, 0)
+  end
+
   defp min_scan(<<?", rest::binary>>, orig, start, len, depth, rec) do
     {after_str, next_pos} = skip_str(rest, start + len + 1)
     min_scan(after_str, orig, start, next_pos - start, depth, rec)
@@ -376,13 +435,7 @@ defmodule ExJSON.Formatter do
   end
 
   defp min_scan(<<byte, rest::binary>>, orig, start, len, 0, rec) when byte in [?{, ?[] do
-    next_start = start + len
-
-    if len == 0 do
-      [rec | min_scan(rest, orig, next_start, 1, 1, rec)]
-    else
-      [binary_part(orig, start, len), rec | min_scan(rest, orig, next_start, 1, 1, rec)]
-    end
+    min_emit_rec(orig, start, len, rec, rest, start + len, 1, 1)
   end
 
   defp min_scan(<<byte, rest::binary>>, orig, start, len, depth, rec) when byte in [?{, ?[] do
@@ -404,8 +457,31 @@ defmodule ExJSON.Formatter do
     end
   end
 
+  defp min_scan(<<_, rest::binary>>, orig, start, len, :first, rec) do
+    {after_tok, next_pos} = skip_atom(rest, start + len + 1)
+    min_scan(after_tok, orig, start, next_pos - start, 0, rec)
+  end
+
+  defp min_scan(<<_, rest::binary>>, orig, start, len, 0, rec) do
+    next_start = start + len
+    {after_tok, next_pos} = skip_atom(rest, next_start + 1)
+    min_emit_rec(orig, start, len, rec, after_tok, next_start, next_pos - next_start, 0)
+  end
+
   defp min_scan(<<_, rest::binary>>, orig, start, len, depth, rec) do
     min_scan(rest, orig, start, len + 1, depth, rec)
+  end
+
+  defp min_emit_rec(orig, _start, 0, rec, rest, next_start, next_len, next_depth) do
+    [rec | min_scan(rest, orig, next_start, next_len, next_depth, rec)]
+  end
+
+  defp min_emit_rec(orig, start, len, rec, rest, next_start, next_len, next_depth) do
+    [
+      binary_part(orig, start, len),
+      rec
+      | min_scan(rest, orig, next_start, next_len, next_depth, rec)
+    ]
   end
 
   # Borrow-free 7-byte SWAR string skipper (handles all 256 byte values including UTF-8).

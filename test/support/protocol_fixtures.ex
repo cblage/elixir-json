@@ -91,6 +91,22 @@ defmodule ExJSON.EncoderTestSupport.DerivedSpecialKeys do
   defstruct [:"a/b", :"x<y", :café, :_]
 end
 
+defmodule ExJSON.EncoderTestSupport.DerivedReservedFieldNames do
+  @moduledoc false
+  @derive ExJSON.Encoder
+  defstruct [:opts, :cc, :other]
+end
+
+defmodule ExJSON.EncoderTestSupport.CustomHtmlStruct do
+  @moduledoc false
+  defstruct [:html, :note]
+
+  defimpl ExJSON.Encoder do
+    def encode(%{html: html, note: note}), do: ExJSON.encode(%{html: html, note: note})
+    def typeof(_), do: :object
+  end
+end
+
 defmodule ExJSON.EncoderTestSupport.ExternalStruct do
   @moduledoc false
   defstruct [:label, :hidden]
@@ -114,6 +130,25 @@ if Code.ensure_loaded?(JSON.Encoder) do
       def encode(%{tag: tag, data: data}, encoder) do
         [?{, "\"tag\":", encoder.(tag, encoder), ",\"data\":", encoder.(data, encoder), ?}]
       end
+    end
+  end
+
+  defmodule ExJSON.EncoderTestSupport.StdlibByteListStruct do
+    @moduledoc false
+    defstruct []
+
+    defimpl JSON.Encoder do
+      # Raw UTF-8 bytes for "\"é\"" as an iodata byte list.
+      def encode(_val, _encoder), do: [34, 195, 169, 34]
+    end
+  end
+
+  defmodule ExJSON.EncoderTestSupport.StdlibRawHtmlStruct do
+    @moduledoc false
+    defstruct []
+
+    defimpl JSON.Encoder do
+      def encode(_val, _encoder), do: ~S[{"raw":"</script><script>alert(1)</script>"}]
     end
   end
 

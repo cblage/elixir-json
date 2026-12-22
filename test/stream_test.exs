@@ -342,6 +342,36 @@ defmodule ExJSON.StreamTest do
         bad_term |> ExJSON.Stream.encode!() |> Enum.to_list()
       end
 
+      # Surfaces deferred decode and encode errors without pulling another upstream item
+      raising_tail = Stream.map([:never], fn _ -> raise "upstream should not be read" end)
+
+      decode_src = Stream.concat(["{}bad"], raising_tail)
+
+      assert [{:ok, %{}}, {:error, {:unexpected_token, "bad"}}] =
+               decode_src |> ExJSON.Stream.decode() |> Enum.to_list()
+
+      assert [{:ok, %{}}] = decode_src |> ExJSON.Stream.decode() |> Enum.take(1)
+
+      assert [{{:ok, %{}}, 1}, {{:error, {:unexpected_token, "bad"}}, 2}] =
+               decode_src |> ExJSON.Stream.decode() |> Stream.zip(1..5) |> Enum.to_list()
+
+      assert [%{}] = decode_src |> ExJSON.Stream.decode!() |> Enum.take(1)
+
+      assert_raise UnexpectedTokenError, fn ->
+        decode_src |> ExJSON.Stream.decode!() |> Enum.to_list()
+      end
+
+      encode_src = Stream.concat([%{ok: 1}, <<0xFF>>], raising_tail)
+
+      assert [{:ok, ~S({"ok":1}) <> "\n"}, {:error, :invalid_utf8}] =
+               encode_src |> ExJSON.Stream.encode() |> Enum.to_list()
+
+      assert [{{:ok, ~S({"ok":1}) <> "\n"}, 1}, {{:error, :invalid_utf8}, 2}] =
+               encode_src |> ExJSON.Stream.encode() |> Stream.zip(1..5) |> Enum.to_list()
+
+      assert [{:ok, _}, {:error, :invalid_utf8}] =
+               encode_src |> ExJSON.Stream.encode_to_iodata() |> Enum.to_list()
+
       # Eager option validation
       for opts <- [
             [record_separator: 123],

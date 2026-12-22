@@ -473,12 +473,103 @@ defmodule ExJSON.EncodeOptionsAndDeriveTest do
     end
   end
 
+  describe "macro hygiene, custom encoder escaping, and formatter scalar boundaries" do
+    alias ExJSON.EncoderTestSupport.CustomHtmlStruct
+    alias ExJSON.EncoderTestSupport.DerivedReservedFieldNames
+    require ExJSON.Helpers
+
+    test "supports :opts, :cc, and :other fields in @derive and ExJSON.Helpers macros" do
+      s = %DerivedReservedFieldNames{opts: 1, cc: "</script>", other: true}
+
+      assert ExJSON.decode!(ExJSON.encode!(s)) == %{
+               "opts" => 1,
+               "cc" => "</script>",
+               "other" => true
+             }
+
+      html_json = ExJSON.encode!(s, escape: :html_safe)
+      refute String.contains?(html_json, "</script>")
+      assert ExJSON.decode!(html_json) == %{"opts" => 1, "cc" => "</script>", "other" => true}
+
+      frag = ExJSON.Helpers.json_map(cc: 1, opts: "</script>", other: 3)
+      assert ExJSON.encode!(frag) == ~S({"cc":1,"opts":"</script>","other":3})
+
+      assert ExJSON.encode!(frag, escape: :html_safe) ==
+               ~S({"cc":1,"opts":"\u003C\/script>","other":3})
+
+      taken =
+        ExJSON.Helpers.json_map_take(%{cc: 10, opts: "<b>", other: 20}, [:cc, :opts, :other])
+
+      assert ExJSON.encode!(taken) == ~S({"cc":10,"opts":"<b>","other":20})
+
+      assert ExJSON.encode!(taken, escape: :html_safe) ==
+               ~S({"cc":10,"opts":"\u003Cb>","other":20})
+    end
+
+    test "applies :html_safe, :javascript_safe, and :unicode_safe escaping to nested custom encoders" do
+      payload = %{
+        nested: %CustomHtmlStruct{
+          html: "</script><script>alert(1)</script> \\/ \\\u2028\u2029",
+          note: "café 😀"
+        }
+      }
+
+      html = ExJSON.encode!(payload, escape: :html_safe)
+      refute String.contains?(html, "</script>")
+      refute String.contains?(html, "<")
+      refute String.contains?(html, "\u2028")
+      refute String.contains?(html, "\u2029")
+
+      assert ExJSON.decode!(html) == %{
+               "nested" => %{
+                 "html" => "</script><script>alert(1)</script> \\/ \\\u2028\u2029",
+                 "note" => "café 😀"
+               }
+             }
+
+      js = ExJSON.encode!(payload, escape: :javascript_safe)
+      refute String.contains?(js, "\u2028")
+      refute String.contains?(js, "\u2029")
+      assert ExJSON.decode!(js) == ExJSON.decode!(html)
+
+      uni = ExJSON.encode!(payload, escape: :unicode_safe)
+      assert String.contains?(uni, "\\u00E9")
+      assert String.contains?(uni, "\\uD83D\\uDE00")
+      assert Enum.all?(:binary.bin_to_list(uni), &(&1 < 128))
+      assert ExJSON.decode!(uni) == ExJSON.decode!(html)
+    end
+
+    test "preserves record boundaries between top-level scalar values in ExJSON.Formatter" do
+      assert Formatter.minimize("1\n2") == "1\n2"
+      assert Formatter.pretty_print("1\n2") == "1\n2"
+      assert Formatter.minimize("true\nfalse") == "true\nfalse"
+      assert Formatter.pretty_print("true\nfalse") == "true\nfalse"
+      assert Formatter.minimize(~S("a") <> "\n" <> ~S("b")) == ~S("a") <> "\n" <> ~S("b")
+      assert Formatter.pretty_print(~S("a") <> "\n" <> ~S("b")) == ~S("a") <> "\n" <> ~S("b")
+
+      mixed = ~s(1\n{"a":2}\n"x"\n[3]\nnull)
+      assert Formatter.minimize(mixed) == mixed
+
+      assert Formatter.minimize("{}1") == "{}\n1"
+      assert Formatter.minimize("1{}") == "1\n{}"
+      assert Formatter.minimize("1\n2\n3", record_separator: "\n---\n") == "1\n---\n2\n---\n3"
+
+      assert Formatter.pretty_print("1\n2\n\"a\"",
+               indent: "\t",
+               line_separator: "\r\n",
+               record_separator: "\n---\n"
+             ) == "1\n---\n2\n---\n\"a\""
+    end
+  end
+
   if Code.ensure_loaded?(JSON.Encoder) do
     describe "Elixir 1.18+ JSON.Encoder interop" do
       alias ExJSON.EncoderTestSupport.BothProtocolsStruct
+      alias ExJSON.EncoderTestSupport.StdlibByteListStruct
       alias ExJSON.EncoderTestSupport.StdlibCustomStruct
       alias ExJSON.EncoderTestSupport.StdlibDerivedStruct
       alias ExJSON.EncoderTestSupport.StdlibInvalidUtf8Struct
+      alias ExJSON.EncoderTestSupport.StdlibRawHtmlStruct
 
       test "encodes structs implementing JSON.Encoder across /1, /2 options, and protocol calls" do
         derived = %StdlibDerivedStruct{
@@ -504,6 +595,19 @@ defmodule ExJSON.EncodeOptionsAndDeriveTest do
 
         assert ExJSON.encode!(%{wrapped: [custom]}, escape: :html_safe, sort_keys: true) ==
                  ~S({"wrapped":[{"tag":"\u003Cb>","data":{"a":1,"b":2}}]})
+
+        # UTF-8 byte lists returned by JSON.Encoder preserve byte semantics (not Latin-1 code points).
+        assert ExJSON.encode!(%StdlibByteListStruct{}) == "\"é\""
+        assert ExJSON.decode!(ExJSON.encode!(%StdlibByteListStruct{})) == "é"
+        assert ExJSON.encode!(%StdlibByteListStruct{}, escape: :unicode_safe) == ~S("\u00E9")
+
+        # Raw HTML literals returned by custom JSON.Encoder are still escaped under :html_safe.
+        raw_html = ExJSON.encode!(%{inner: %StdlibRawHtmlStruct{}}, escape: :html_safe)
+        refute String.contains?(raw_html, "</script>")
+
+        assert ExJSON.decode!(raw_html) == %{
+                 "inner" => %{"raw" => "</script><script>alert(1)</script>"}
+               }
 
         # ExJSON.Encoder takes precedence when both protocols are implemented.
         both = %BothProtocolsStruct{value: 99}

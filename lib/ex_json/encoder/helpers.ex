@@ -285,19 +285,28 @@ defmodule ExJSON.Encoder.Helpers do
   defp encode_struct(_mod, struct, cc), do: Iodata.encode_iodata(struct, {:default, cc})
 
   @doc false
-  def validate_custom_utf8!(encoded) do
-    case :unicode.characters_to_binary(encoded) do
-      ^encoded -> encoded
-      _ -> throw({:ex_json_encode_error, :invalid_utf8})
+  def validate_custom_utf8!(encoded) when is_binary(encoded) do
+    if String.valid?(encoded) do
+      encoded
+    else
+      throw({:ex_json_encode_error, :invalid_utf8})
     end
   end
 
   @doc false
+  def validate_custom_utf8_iodata!(encoded) when is_binary(encoded) do
+    validate_custom_utf8!(encoded)
+  end
+
   def validate_custom_utf8_iodata!(encoded) do
-    case :unicode.characters_to_binary(encoded) do
-      bin when is_binary(bin) -> bin
-      _ -> throw({:ex_json_encode_error, :invalid_utf8})
-    end
+    bin =
+      try do
+        :erlang.iolist_to_binary(encoded)
+      rescue
+        ArgumentError -> throw({:ex_json_encode_error, :invalid_utf8})
+      end
+
+    validate_custom_utf8!(bin)
   end
 
   defp keyword_list?([{key, _} | tail]) when is_atom(key), do: keyword_list?(tail)

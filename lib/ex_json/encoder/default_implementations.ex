@@ -311,8 +311,8 @@ defimpl ExJSON.Encoder, for: Any do
 
   defp build_derived_impls(module, fields) do
     kv = Enum.map(fields, &{&1, generated_var(&1)})
-    cc_var = Macro.var(:cc, __MODULE__)
-    opts_var = Macro.var(:opts, __MODULE__)
+    cc_var = Macro.unique_var(:cc, __MODULE__)
+    opts_var = Macro.unique_var(:opts, __MODULE__)
     default_iodata = build_default_iodata(kv, cc_var)
     opts_iodata = build_opts_iodata(kv, opts_var)
 
@@ -395,6 +395,6 @@ defimpl ExJSON.Encoder, for: Any do
   defp all_escape_safe_ascii?(<<>>), do: true
   defp all_escape_safe_ascii?(_), do: false
 
-  defp generated_var(:_), do: {:__, [generated: true], __MODULE__.Underscore}
-  defp generated_var(name), do: {name, [generated: true], __MODULE__}
+  defp generated_var(:_), do: {:__, [generated: true], __MODULE__.FieldUnderscore}
+  defp generated_var(name), do: {name, [generated: true], __MODULE__.Field}
 end

@@ -277,8 +277,8 @@ defmodule ExJSON.Stream do
   end
 
   defp build_encode_stream(enum, parsed, sep, iodata?, false) do
-    Stream.transform(
-      enum,
+    enum
+    |> Stream.transform(
       fn -> {:ok, EncoderHelpers.check_pattern()} end,
       fn
         _item, :halted ->
@@ -297,6 +297,7 @@ defmodule ExJSON.Stream do
       end,
       fn _state -> :ok end
     )
+    |> halt_after_error()
   end
 
   defp encode_item(item, parsed, cc) do
@@ -318,20 +319,19 @@ defmodule ExJSON.Stream do
     chunk_ctx = {parsed, max_depth, max_buf, false}
     eof_ctx = {parsed, max_depth, max_buf, true}
 
-    Stream.transform(
-      enum,
-      fn -> {:ok, <<>>, 0, :idle} end,
-      fn chunk, state -> reduce_chunk(chunk, state, chunk_ctx, bang?) end,
-      fn state -> finish_stream(state, eof_ctx, bang?) end,
-      fn _state -> :ok end
-    )
+    stream =
+      Stream.transform(
+        enum,
+        fn -> {:ok, <<>>, 0, :idle} end,
+        fn chunk, state -> reduce_chunk(chunk, state, chunk_ctx, bang?) end,
+        fn state -> finish_stream(state, eof_ctx, bang?) end,
+        fn _state -> :ok end
+      )
+
+    if bang?, do: stream, else: halt_after_error(stream)
   end
 
   defp reduce_chunk(_chunk, :halted, _ctx, _bang?), do: {:halt, :halted}
-  defp reduce_chunk(_chunk, {:error, reason}, _ctx, false), do: {[{:error, reason}], :halted}
-
-  defp reduce_chunk(_chunk, {:raise, reason, slice}, _ctx, true),
-    do: raise_decode_error!(reason, slice)
 
   defp reduce_chunk(chunk, {:ok, buf, pos, mode}, ctx, bang?) do
     chunk_bin = to_bin(chunk)
@@ -352,17 +352,15 @@ defmodule ExJSON.Stream do
       {:error, [], reason} ->
         handle_immediate_error(reason, buf, bang?)
 
+      {:error, rev_vals, reason} when bang? ->
+        {Stream.concat(format_emitted(rev_vals, true), raise_stream(reason, buf)), :halted}
+
       {:error, rev_vals, reason} ->
-        next_state = if bang?, do: {:raise, reason, buf}, else: {:error, reason}
-        {format_emitted(rev_vals, bang?), next_state}
+        {format_emitted(rev_vals, false) ++ [{:error, reason}], :halted}
     end
   end
 
   defp finish_stream(:halted, _ctx, _bang?), do: {[], :halted}
-  defp finish_stream({:error, reason}, _ctx, false), do: {[{:error, reason}], :halted}
-
-  defp finish_stream({:raise, reason, slice}, _ctx, true),
-    do: raise_decode_error!(reason, slice)
 
   defp finish_stream({:ok, buf, pos, mode}, ctx, bang?) do
     case drain_all(buf, pos, mode, ctx, []) do
@@ -375,13 +373,54 @@ defmodule ExJSON.Stream do
       {:error, rev_vals, reason} when not bang? ->
         {format_emitted(rev_vals, false) ++ [{:error, reason}], :halted}
 
-      {:error, _rev_vals, reason} ->
-        raise_decode_error!(reason, buf)
+      {:error, rev_vals, reason} ->
+        {Stream.concat(format_emitted(rev_vals, true), raise_stream(reason, buf)), :halted}
     end
   end
 
   defp handle_immediate_error(reason, _buf, false), do: {[{:error, reason}], :halted}
   defp handle_immediate_error(reason, buf, true), do: raise_decode_error!(reason, buf)
+
+  # Halts upstream immediately after yielding {:error, _} without pulling another chunk.
+  defp halt_after_error(stream) do
+    fn acc, fun ->
+      stream
+      |> Enumerable.reduce(acc, &halt_after_error_step(&1, &2, fun))
+      |> wrap_halt_result()
+    end
+  end
+
+  defp halt_after_error_step({:error, _} = err, inner_acc, fun) do
+    case fun.(err, inner_acc) do
+      {:cont, next_acc} -> {:halt, next_acc}
+      {:halt, next_acc} -> {:halt, next_acc}
+      {:suspend, next_acc} -> {:halt, {:__ex_json_suspended__, next_acc}}
+    end
+  end
+
+  defp halt_after_error_step(item, inner_acc, fun), do: fun.(item, inner_acc)
+
+  defp wrap_halt_result({:halted, {:__ex_json_suspended__, next_acc}}) do
+    {:suspended, next_acc, &halted_continuation/1}
+  end
+
+  defp wrap_halt_result({:suspended, acc, cont}) do
+    {:suspended, acc, fn cmd -> cmd |> cont.() |> wrap_halt_result() end}
+  end
+
+  defp wrap_halt_result(other), do: other
+
+  defp halted_continuation({:cont, acc}), do: {:halted, acc}
+  defp halted_continuation({:halt, acc}), do: {:halted, acc}
+  defp halted_continuation({:suspend, acc}), do: {:suspended, acc, &halted_continuation/1}
+
+  defp raise_stream(reason, slice) do
+    fn
+      {:halt, acc}, _fun -> {:halted, acc}
+      {:suspend, acc}, fun -> {:suspended, acc, &raise_stream(reason, slice).(&1, fun)}
+      {:cont, _acc}, _fun -> raise_decode_error!(reason, slice)
+    end
+  end
 
   defp format_emitted(rev_vals, true), do: :lists.reverse(rev_vals)
   defp format_emitted(rev_vals, false), do: rev_vals |> :lists.reverse() |> Enum.map(&{:ok, &1})

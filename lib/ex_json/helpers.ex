@@ -123,8 +123,8 @@ defmodule ExJSON.Helpers do
   end
 
   defp build_fragment_ast(kv_vars) do
-    cc_var = Macro.var(:cc, __MODULE__)
-    opts_var = Macro.var(:opts, __MODULE__)
+    cc_var = Macro.unique_var(:cc, __MODULE__)
+    opts_var = Macro.unique_var(:opts, __MODULE__)
     default_iodata = build_default_iodata(kv_vars, cc_var)
     opts_iodata = build_opts_iodata(kv_vars, opts_var)
 
@@ -186,6 +186,6 @@ defmodule ExJSON.Helpers do
   defp all_escape_safe_ascii?(<<>>), do: true
   defp all_escape_safe_ascii?(_), do: false
 
-  defp generated_var(:_), do: {:__, [generated: true], __MODULE__.Underscore}
-  defp generated_var(name), do: {name, [generated: true], __MODULE__}
+  defp generated_var(:_), do: {:__, [generated: true], __MODULE__.FieldUnderscore}
+  defp generated_var(name), do: {name, [generated: true], __MODULE__.Field}
 end

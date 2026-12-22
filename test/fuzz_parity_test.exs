@@ -257,10 +257,21 @@ defmodule ExJSON.FuzzParityTest do
           multi = compact <> "\n" <> pretty
 
           assert Formatter.pretty_print(multi, custom_opts) ==
-                   Jason.Formatter.pretty_print(multi, custom_opts)
+                   Formatter.pretty_print(compact, custom_opts) <>
+                     "\n---\n" <> Formatter.pretty_print(pretty, custom_opts)
 
           assert Formatter.minimize(multi, record_separator: "\n---\n") ==
-                   Jason.Formatter.minimize(multi, record_separator: "\n---\n")
+                   compact <> "\n---\n" <> compact
+
+          assert ExJSON.Stream.decode_many!(Formatter.minimize(multi)) == [term, term]
+
+          if is_map(term) or is_list(term) do
+            assert Formatter.pretty_print(multi, custom_opts) ==
+                     Jason.Formatter.pretty_print(multi, custom_opts)
+
+            assert Formatter.minimize(multi, record_separator: "\n---\n") ==
+                     Jason.Formatter.minimize(multi, record_separator: "\n---\n")
+          end
         end
       end
     end
