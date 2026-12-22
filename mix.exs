@@ -1,7 +1,7 @@
 defmodule ExJSON.MixProject do
   use Mix.Project
 
-  @version "2.0.0"
+  @version "2.0.1"
   @source_url "https://github.com/cblage/elixir-json"
 
   def project do
@@ -12,7 +12,7 @@ defmodule ExJSON.MixProject do
       elixirc_paths: elixirc_paths(Mix.env()),
       deps: deps(),
       description:
-        "Fast, RFC 7159 and ECMA-404 compliant JSON encoder and decoder in pure Elixir",
+        "Fast, RFC 8259 and ECMA-404 compliant JSON encoder and decoder in pure Elixir",
       package: package(),
       source_url: @source_url,
       homepage_url: "https://hex.pm/packages/json",

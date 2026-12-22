@@ -72,7 +72,7 @@ When a struct implements both `ExJSON.Encoder` and `JSON.Encoder`, `ExJSON.Encod
 - **Exception types:** Rescue `ExJSON.Decoder.UnexpectedTokenError`, `ExJSON.Decoder.UnexpectedEndOfBufferError`, or `ExJSON.Decoder.Error` instead of `Jason.DecodeError`, and `ExJSON.Encoder.Error` instead of `Jason.EncodeError`.
   Semantic decode guard failures (`:duplicate_key`, `:max_depth_exceeded`, `:max_buffer_size_exceeded`) raise `ExJSON.Decoder.Error` with the structured tuple in `exception.reason`.
 - **Decimal scale preservation:** With `floats: :decimals`, scientific notation such as `0e2`, `-0e2`, and `1e2` preserves its exact `Decimal` exponent and sign.
-- **Non-string map keys:** Integer, atom, boolean, and `nil` keys are converted via `Atom.to_string/1`, `Integer.to_string/1`, or `String.Chars.to_string/1` and emitted as quoted RFC 7159 strings.
+- **Non-string map keys:** Integer, atom, boolean, and `nil` keys are converted via `Atom.to_string/1`, `Integer.to_string/1`, or `String.Chars.to_string/1` and emitted as quoted RFC 8259 strings.
   Pass `maps: :strict` when you want collisions such as `%{:a => 1, "a" => 2}` to return `{:error, {:duplicate_key, "a"}}`.
 
 ## Upgrading from `json` 1.x
@@ -90,15 +90,15 @@ Representative results from the 10-fixture Benchee suite (`BENCH_INPUTS=all BENC
 
 | Workload | Input | ExJSON | Jason | ExJSON mem | Jason mem |
 | --- | --- | ---: | ---: | ---: | ---: |
-| `decode!/1` (avg) | Blockchain | 40.23 μs | 74.60 μs | 29.89 KB | 51.63 KB |
-| `decode!/1` (avg) | Giphy | 638.69 μs | 1,057.21 μs | 366.30 KB | 690.55 KB |
-| `decode!/1` (avg) | GovTrack | 17.21 ms | 31.62 ms | 6.74 MB | 11.69 MB |
-| `decode!/1` (avg) | Pokedex | 197.21 μs | 425.75 μs | 229.03 KB | 390.03 KB |
-| `encode!/1` (avg) | GovTrack | 16.41 ms | 33.72 ms | 9.19 MB | 18.90 MB |
-| `encode!/1` (avg) | Pokedex | 243.02 μs | 540.52 μs | 302.23 KB | 659.05 KB |
-| `encode_to_iodata!/1` (avg) | Pokedex | 146.87 μs | 354.61 μs | 302.14 KB | 658.96 KB |
-| `Formatter.pretty_print` (median) | Pokedex | 551 μs | 3,783 μs | — | — |
-| `encode!` `pretty: true` (median) | Pokedex | 913 μs | 5,449 μs | — | — |
-| `encode!` `maps: :strict` (median) | Pokedex | 260 μs | 995 μs | — | — |
+| `decode!/1` (avg) | Blockchain | 36.39 μs | 75.36 μs | 29.89 KB | 51.63 KB |
+| `decode!/1` (avg) | Giphy | 666.08 μs | 981.37 μs | 366.30 KB | 690.55 KB |
+| `decode!/1` (avg) | GovTrack | 16.70 ms | 29.75 ms | 6.74 MB | 11.69 MB |
+| `decode!/1` (avg) | Pokedex | 188.43 μs | 413.35 μs | 229.03 KB | 390.03 KB |
+| `encode!/1` (avg) | GovTrack | 19.62 ms | 31.91 ms | 11.89 MB | 18.90 MB |
+| `encode!/1` (avg) | Pokedex | 206.16 μs | 545.56 μs | 358.69 KB | 659.05 KB |
+| `encode_to_iodata!/1` (avg) | Pokedex | 116.36 μs | 360.59 μs | 358.60 KB | 658.96 KB |
+| `Formatter.pretty_print` (median) | Pokedex | 564 μs | 3,626 μs | — | — |
+| `encode!` `pretty: true` (median) | Pokedex | 1,101 μs | 5,429 μs | — | — |
+| `encode!` `maps: :strict` (median) | Pokedex | 263 μs | 976 μs | — | — |
 
 See [README.md](../README.md#benchmarks) for the full 10-input and 16-workload tables, and [Migrating from Elixir Stdlib JSON](migrating_from_stdlib_json.md) if you are migrating from Elixir 1.18+ `JSON`.

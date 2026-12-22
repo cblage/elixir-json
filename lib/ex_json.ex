@@ -1,6 +1,6 @@
 defmodule ExJSON do
   @moduledoc """
-  Provides a RFC 7159, ECMA 404, and JSONTestSuite compliant JSON Encoder / Decoder
+  Provides a RFC 8259, ECMA 404, and JSONTestSuite compliant JSON Encoder / Decoder
   """
 
   require Logger
@@ -16,7 +16,7 @@ defmodule ExJSON do
   alias ExJSON.Parser
   alias ExJSON.Parser.Options, as: DecodeOptions
 
-  @vsn "2.0.0"
+  @vsn "2.0.1"
 
   @type escape_opt ::
           :json | :html_safe | :javascript_safe | :javascript | :unicode_safe | :unicode
