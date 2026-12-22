@@ -213,36 +213,36 @@ Measured with `mix run bench/options.exs` (interleaved GC-normalized medians, `w
 
 | Workload | ExJSON median | Jason median | Speedup |
 | --- | ---: | ---: | ---: |
-| `Formatter.minimize` (`JSON Generator Pretty`) | 829 μs | 6,737 μs | 8.12x |
-| `Formatter.pretty_print` (`Pokedex`) | 571 μs | 3,891 μs | 6.81x |
-| `encode!` `pretty: true` (`Pokedex`) | 1,094 μs | 5,283 μs | 4.83x |
-| `encode!` `maps: :strict` (`Pokedex`) | 259 μs | 979 μs | 3.77x |
-| `encode!` `escape: :javascript_safe` (`Giphy`) | 374 μs | 745 μs | 1.99x |
-| `decode!` `objects: :ordered_objects` (`Pokedex`) | 199 μs | 364 μs | 1.82x |
-| `encode!` `OrderedObject` `maps: :strict` (x500) | 580 μs | 983 μs | 1.69x |
-| `decode!` `floats: :decimals` (`Pokedex`) | 253 μs | 424 μs | 1.68x |
-| `decode!` `keys: :atoms!` (`Pokedex`) | 297 μs | 430 μs | 1.45x |
-| `encode!` `OrderedObject` (x500) | 483 μs | 678 μs | 1.40x |
-| `encode!` `escape: :html_safe` (`Giphy`) | 750 μs | 1,032 μs | 1.38x |
-| `encode!` maps with `DateTime` + `Decimal` (x500) | 513 μs | 678 μs | 1.32x |
-| `encode!` `Helpers.json_map_take` (x500) | 411 μs | 503 μs | 1.22x |
-| `encode!` `escape: :unicode_safe` (`UTF-8`) | 170 μs | 197 μs | 1.16x |
-| `decode!` `keys: :atoms!` (`Giphy`) | 874 μs | 931 μs | 1.06x |
-| `decode!` `strings: :copy` (`Giphy`) | 1,015 μs | 1,048 μs | 1.03x |
+| `encode!` `pretty: true` (`Pokedex`) | 256 μs | 5,405 μs | 21.12x |
+| `Formatter.minimize` (`JSON Generator Pretty`) | 811 μs | 6,619 μs | 8.16x |
+| `Formatter.pretty_print` (`Pokedex`) | 555 μs | 3,626 μs | 6.53x |
+| `encode!` `maps: :strict` (`Pokedex`) | 258 μs | 972 μs | 3.76x |
+| `encode!` `escape: :javascript_safe` (`Giphy`) | 367 μs | 734 μs | 2.00x |
+| `decode!` `objects: :ordered_objects` (`Pokedex`) | 199 μs | 370 μs | 1.86x |
+| `decode!` `floats: :decimals` (`Pokedex`) | 249 μs | 422 μs | 1.70x |
+| `encode!` `OrderedObject` `maps: :strict` (x500) | 585 μs | 987 μs | 1.69x |
+| `decode!` `keys: :atoms!` (`Pokedex`) | 297 μs | 425 μs | 1.43x |
+| `encode!` `OrderedObject` (x500) | 478 μs | 670 μs | 1.40x |
+| `encode!` `escape: :html_safe` (`Giphy`) | 732 μs | 1,007 μs | 1.38x |
+| `encode!` maps with `DateTime` + `Decimal` (x500) | 516 μs | 666 μs | 1.29x |
+| `encode!` `Helpers.json_map_take` (x500) | 407 μs | 495 μs | 1.22x |
+| `encode!` `escape: :unicode_safe` (`UTF-8`) | 171 μs | 199 μs | 1.16x |
+| `decode!` `strings: :copy` (`Giphy`) | 991 μs | 1,062 μs | 1.07x |
+| `decode!` `keys: :atoms!` (`Giphy`) | 866 μs | 911 μs | 1.05x |
 
 ### Streaming (`ExJSON.Stream`)
 
-Measured on the same hardware (GC-normalized medians, 9 rounds, 7-byte SWAR framing):
+Measured with `mix run bench/streaming.exs` (GC-normalized medians, `warmup=3`, `rounds=9`) on the same hardware:
 
 | Workload | Median | Throughput |
 | --- | ---: | ---: |
-| `Stream.decode!` `pokedex.json` (55 KB, 4 KiB chunks) | 0.42 ms | 128.1 MB/s |
-| `Stream.encode_to_iodata!` NDJSON (5,000 rows, 451 KB) | 3.41 ms | 129.1 MB/s |
-| `Stream.encode!` NDJSON (5,000 rows, 451 KB) | 6.58 ms | 66.9 MB/s |
-| `Stream.encode!` `sort_keys: true` NDJSON (5,000 rows) | 8.15 ms | 54.0 MB/s |
-| `Stream.decode_many!` NDJSON (5,000 rows, 451 KB) | 9.06 ms | 48.6 MB/s |
-| `Stream.decode!` 64 KiB chunks (`max_buffer_size: 4096`) | 9.09 ms | 48.4 MB/s |
-| `Stream.decode!` 64 KiB chunks (5,000 rows, 451 KB) | 11.37 ms | 38.7 MB/s |
+| `Stream.decode!` `pokedex.json` (55 KB, 4 KiB chunks) | 0.38 ms | 142.6 MB/s |
+| `Stream.encode_to_iodata!` NDJSON (5,000 rows, 451 KB) | 1.40 ms | 315.3 MB/s |
+| `Stream.encode!` NDJSON (5,000 rows, 451 KB) | 2.80 ms | 157.4 MB/s |
+| `Stream.encode!` `sort_keys: true` NDJSON (5,000 rows) | 3.30 ms | 133.6 MB/s |
+| `Stream.decode!` 64 KiB chunks (5,000 rows, 451 KB) | 4.59 ms | 96.0 MB/s |
+| `Stream.decode!` 64 KiB chunks (`max_buffer_size: 4096`) | 4.68 ms | 94.1 MB/s |
+| `Stream.decode_many!` NDJSON (5,000 rows, 451 KB) | 5.40 ms | 81.6 MB/s |
 
 Reproduce these benchmarks locally:
 
@@ -251,6 +251,7 @@ BENCH_INPUTS=all mix run bench/decode.exs
 BENCH_INPUTS=all mix run bench/encode.exs
 BENCH_INPUTS=all BENCH_IODATA=1 mix run bench/encode.exs
 mix run bench/options.exs
+mix run bench/streaming.exs
 ```
 
 ## Logging

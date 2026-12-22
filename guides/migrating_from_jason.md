@@ -97,8 +97,8 @@ Representative results from the 10-fixture Benchee suite (`BENCH_INPUTS=all BENC
 | `encode!/1` (avg) | GovTrack | 18.19 ms | 39.25 ms | 11.89 MB | 18.90 MB |
 | `encode!/1` (avg) | Pokedex | 206.73 μs | 532.16 μs | 358.69 KB | 659.05 KB |
 | `encode_to_iodata!/1` (avg) | Pokedex | 105.74 μs | 364.64 μs | 358.60 KB | 658.96 KB |
-| `Formatter.pretty_print` (median) | Pokedex | 571 μs | 3,891 μs | — | — |
-| `encode!` `pretty: true` (median) | Pokedex | 1,094 μs | 5,283 μs | — | — |
-| `encode!` `maps: :strict` (median) | Pokedex | 259 μs | 979 μs | — | — |
+| `Formatter.pretty_print` (median) | Pokedex | 555 μs | 3,626 μs | — | — |
+| `encode!` `pretty: true` (median) | Pokedex | 256 μs | 5,405 μs | — | — |
+| `encode!` `maps: :strict` (median) | Pokedex | 258 μs | 972 μs | — | — |
 
 See [README.md](../README.md#benchmarks) for the full 10-input and 16-workload tables, and [Migrating from Elixir Stdlib JSON](migrating_from_stdlib_json.md) if you are migrating from Elixir 1.18+ `JSON`.

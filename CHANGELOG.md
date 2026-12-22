@@ -7,13 +7,16 @@ All notable changes to `json` (`ExJSON`) are documented in this file.
 ### Performance
 
 - Sped up `encode_to_iodata!/1` by 1.10x to 1.67x, `encode!/1` by 1.08x to 1.36x, and `decode!/1` by up to 1.21x over 2.0.0 on the 10 benchmark inputs by scanning strings of 8 to 27 bytes with 7-byte SWAR instead of `:binary.match/2` and by shortening the SWAR check for quotes, backslashes, and control bytes in the encoder and decoder.
-- Encoding now allocates 11% to 29% more memory than 2.0.0 on most structured inputs, which is still 33% to 46% less than stdlib `JSON`.
+- Sped up `encode!/2` with `pretty: true` by 1.44x to 3.30x over 2.0.0 on the same inputs, with 60% to 67% less memory on the structured ones, by writing line breaks and indentation during encoding instead of in a second pass over the compact JSON.
+  JSON that is already encoded (`ExJSON.Fragment`, `ExJSON.Helpers`, and the output of custom encoders) still needs that second pass.
+- Without `pretty:`, encoding now allocates 11% to 29% more memory than 2.0.0 on most structured inputs, which is still 33% to 46% less than stdlib `JSON`.
   A single encode of a document larger than about 1 MB can take longer than in 2.0.0 because of the extra garbage collection.
-  With `pretty: true`, smaller documents can take longer too: `encode!/2` on the 55 KB `pokedex.json` took 0.70 to 1.14 ms in `bench/options.exs`, against 0.87 to 1.00 ms with 2.0.0.
 
 ### Documentation
 
 - Updated the benchmark tables and replaced references to RFC 7159 with its successor RFC 8259.
+- Added `bench/streaming.exs`, which prints the streaming table.
+  The 2.0.0 table came from code in `mix run -e`, which is up to three times slower than a compiled script, so its numbers cannot be compared with the new ones.
 
 ## 2.0.0
 
