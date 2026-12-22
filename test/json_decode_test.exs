@@ -8,7 +8,7 @@ defmodule JSONDecodeTest do
     defmacro decodes(name, input, output) do
       quote do
         test "decodes " <> prefix(unquote(input)) <> unquote(name) do
-          decode_result = ElixirJSON.decode(unquote(input))
+          decode_result = ExJSON.decode(unquote(input))
 
           case decode_result do
             {:ok, actual} ->
@@ -27,7 +27,7 @@ defmodule JSONDecodeTest do
     defmacro cannot_decode(name, input, error_info) do
       quote do
         test "cannot decode " <> prefix(unquote(input)) <> unquote(name) do
-          decode_result = ElixirJSON.decode(unquote(input))
+          decode_result = ExJSON.decode(unquote(input))
 
           case decode_result do
             {:error, actual} ->
@@ -66,8 +66,21 @@ defmodule JSONDecodeTest do
 
     decodes(
       "control characters",
-      "\"tab\\tnewline\\ncarriage return\\rform feed\\fend\"",
-      "tab\tnewline\ncarriage return\rform feed\fend"
+      "\"tab\\tnewline\\ncarriage return\\rform feed\\fbackspace\\bend\"",
+      "tab\tnewline\ncarriage return\rform feed\fbackspace\bend"
+    )
+
+    decodes("duplicate object keys (last wins)", "{\"a\": 1, \"a\": 2}", %{"a" => 2})
+
+    decodes("zero and negative zero", "[0, -0, 0.0, -0.5, 0e5]", [0, 0, 0.0, -0.5, 0.0])
+
+    decodes(
+      "long strings across swar boundaries",
+      "{\"long_object_key_0123456789\":\"long_object_value_0123456789\\nwith_escape_0123456789\",\"arr\":[\"long_array_element_0123456789\",\"short\"]}",
+      %{
+        "long_object_key_0123456789" => "long_object_value_0123456789\nwith_escape_0123456789",
+        "arr" => ["long_array_element_0123456789", "short"]
+      }
     )
 
     decodes("unicode escape", "\"star -> \\u272d <- star\"", "star -> ✭ <- star")
@@ -177,6 +190,155 @@ defmodule JSONDecodeTest do
       "{\"foo\" \"bar\"}",
       {:unexpected_token, "\"bar\"}"}
     )
+
+    cannot_decode("invalid string escape", "\"bad\\xescape\"", {:unexpected_token, "\\xescape\""})
+    cannot_decode("unterminated string escape", "\"abc\\", :unexpected_end_of_buffer)
+    cannot_decode("unescaped control char", "\"line1\nline2\"", {:unexpected_token, "\nline2\""})
+
+    cannot_decode(
+      "invalid utf8 in string",
+      <<?", 0xFF, ?">>,
+      {:unexpected_token, <<0xFF, ?">>}
+    )
+
+    cannot_decode("array with missing comma", "[1 2]", {:unexpected_token, "2]"})
+    cannot_decode("array with trailing comma", "[1,]", {:unexpected_token, "]"})
+    cannot_decode("array unterminated after comma", "[1,", :unexpected_end_of_buffer)
+
+    cannot_decode(
+      "object with missing comma",
+      "{\"a\": 1 \"b\": 2}",
+      {:unexpected_token, "\"b\": 2}"}
+    )
+
+    cannot_decode("object with trailing comma", "{\"a\": 1,}", {:unexpected_token, "}"})
+    cannot_decode("object unterminated after comma", "{\"a\": 1,", :unexpected_end_of_buffer)
+
+    cannot_decode(
+      "non-json unicode whitespace",
+      <<0xC2, 0xA0, ?1>>,
+      {:unexpected_token, <<0xC2, 0xA0, ?1>>}
+    )
+
+    cannot_decode("leading zero integer", "01", {:unexpected_token, "1"})
+    cannot_decode("negative leading zero integer", "-01", {:unexpected_token, "1"})
+    cannot_decode("leading zero inside array", "[01]", {:unexpected_token, "1]"})
+    cannot_decode("missing exponent digits", "1e", :unexpected_end_of_buffer)
+    cannot_decode("missing signed exponent digits", "1e+", :unexpected_end_of_buffer)
+    cannot_decode("invalid exponent token", "1eabc", {:unexpected_token, "abc"})
+    cannot_decode("float exponent overflow", "1e9999", {:unexpected_token, "1e9999"})
+    cannot_decode("float overflow in array", "[1.5e9999]", {:unexpected_token, "1.5e9999"})
+    cannot_decode("float overflow in object", "{\"a\":1e9999}", {:unexpected_token, "1e9999"})
+    cannot_decode("truncated unicode escape", "\"\\u12", :unexpected_end_of_buffer)
+    cannot_decode("lone high surrogate", "\"\\uD83D\"", {:unexpected_token, "\""})
+
+    cannot_decode(
+      "high surrogate with non-low follow-up",
+      "\"\\uD83D\\u0041\"",
+      {:unexpected_token, "\\u0041\""}
+    )
+
+    cannot_decode("lone low surrogate", "\"\\uDC00\"", {:unexpected_token, "DC00\""})
+    cannot_decode("truncated surrogate pair", "\"\\uD83D\\uDE", :unexpected_end_of_buffer)
+
+    test "handles non-binary bitstrings, partial-prefix UTF-8, and decode!/1 parity" do
+      assert ExJSON.decode(<<1::1>>) == {:error, {:unexpected_token, <<1::1>>}}
+      assert ExJSON.Parser.String.parse(<<?", "ok", ?", 0xFF>>) == {:ok, "ok", <<0xFF>>}
+
+      assert ExJSON.Parser.String.parse(<<?", 0xFF, ?">>) ==
+               {:error, {:unexpected_token, <<0xFF, ?">>}}
+
+      assert ExJSON.decode!("{\"ok\":[1,2.5,true,null]}") == %{"ok" => [1, 2.5, true, nil]}
+      assert ExJSON.decode!(~c"[1,2]") == [1, 2]
+
+      assert_raise ExJSON.Decoder.UnexpectedEndOfBufferError, fn ->
+        ExJSON.decode!("[1,")
+      end
+
+      assert_raise ExJSON.Decoder.UnexpectedTokenError, fn ->
+        ExJSON.decode!("{\"a\":1,}")
+      end
+
+      assert_raise ExJSON.Decoder.UnexpectedTokenError, fn ->
+        ExJSON.decode!(<<?", 0xFF, ?">>)
+      end
+    end
+
+    test "handles borrow-free SWAR stop positions, adjacent #/quote bytes, and escape ordering" do
+      for len <- 0..16 do
+        s = String.duplicate("#", len)
+        assert ExJSON.decode!(~s({"#{s}":"#{s}","a":["#{s}"]})) == %{s => s, "a" => [s]}
+      end
+
+      assert ExJSON.decode!(~s({"ab":"cd","e\\nf":"g\\nh"})) == %{
+               "ab" => "cd",
+               "e\nf" => "g\nh"
+             }
+
+      assert ExJSON.decode!(~s(["ab","c\\nd","e#","f\\u272d"])) == [
+               "ab",
+               "c\nd",
+               "e#",
+               "f✭"
+             ]
+
+      assert ExJSON.decode(~S({"a":"ok", "b":") <> <<0x01, ?">>) ==
+               {:error, {:unexpected_token, <<0x01, ?">>}}
+
+      assert ExJSON.decode(~S({"a":"x) <> <<0x1F>> <> ~S(y"})) ==
+               {:error, {:unexpected_token, <<0x1F>> <> ~S(y"})}}
+
+      assert ExJSON.decode!(~s({"k":"Rafaëlla","u":["Éloise","日本語","😍"]})) == %{
+               "k" => "Rafaëlla",
+               "u" => ["Éloise", "日本語", "😍"]
+             }
+    end
+
+    test "preserves last-key-wins on duplicate keys across small and large objects" do
+      assert ExJSON.decode!(~s({"a":1,"a":2})) == %{"a" => 2}
+      assert ExJSON.decode!(~s({"a":1,"b":2,"a":3})) == %{"a" => 3, "b" => 2}
+      assert ExJSON.decode!(~s({"a":1,"b":2,"c":3,"a":4})) == %{"a" => 4, "b" => 2, "c" => 3}
+
+      assert ExJSON.decode!(~s({"a":1,"b":2,"c":3,"d":4,"e":5,"a":99})) == %{
+               "a" => 99,
+               "b" => 2,
+               "c" => 3,
+               "d" => 4,
+               "e" => 5
+             }
+    end
+
+    test "matches IEEE 754 binary64 bit-exact floats and pretty-printed arrays/objects" do
+      floats = [
+        "0.0",
+        "0.69",
+        "1.58",
+        "90071992547409.92",
+        "9007199254740993.5",
+        "0.0000000000000000000001",
+        "0.00000000000000000000001"
+      ]
+
+      for raw <- floats do
+        ref = :erlang.binary_to_float(raw)
+        got_obj = ExJSON.decode!(~s({"v":#{raw}}))["v"]
+        got_arr = hd(ExJSON.decode!("[#{raw}]"))
+        assert <<got_obj::float>> === <<ref::float>>
+        assert <<got_arr::float>> === <<ref::float>>
+      end
+
+      assert <<-0.0::float>> === <<ExJSON.decode!(~s({"v":-0.0}))["v"]::float>>
+
+      pretty =
+        "{\n    \"a\": \"x\", \n    \"b\": [\n      1,\n      2,\n      3,\n      4,\n      5\n    ],\n  \"c\": [\"p\"],\n  \"d\": [\"p\", \"q\"]\n  }"
+
+      assert ExJSON.decode!(pretty) == %{
+               "a" => "x",
+               "b" => [1, 2, 3, 4, 5],
+               "c" => ["p"],
+               "d" => ["p", "q"]
+             }
+    end
   end
 
   defmodule CharlistCases do
@@ -315,6 +477,13 @@ defmodule JSONDecodeTest do
     import JSONDecodeTest.DSL
 
     decodes("one emoji in bitstring", "\"\\ud83d\\ude0d\"", "😍")
+    decodes("uppercase surrogate pair in bitstring", "\"\\uD83D\\uDE0D\"", "😍")
+
+    test "Parser.Unicode handles uppercase surrogate pairs and rejects lone surrogates" do
+      assert ExJSON.Parser.Unicode.parse("\\uD83D\\uDE0D!") == {:ok, "😍", "!"}
+      assert ExJSON.Parser.Unicode.parse("\\uDC00") == {:error, {:unexpected_token, "DC00"}}
+      assert ExJSON.Parser.Unicode.parse("\\uD83D") == {:error, :unexpected_end_of_buffer}
+    end
 
     decodes(
       "several emojis together in bitstring",
@@ -329,5 +498,64 @@ defmodule JSONDecodeTest do
       ~c"\"\\ud83d\\ude19\\ud83d\\udc8b\\ud83d\\udc60\\ud83d\\udc96\\ud83d\\udca3\\ud83d\\ude3b\"",
       "😙💋👠💖💣😻"
     )
+  end
+
+  defmodule LoggerCases do
+    use ExUnit.Case, async: false
+    require Logger
+    import ExJSON.Logger
+
+    setup do
+      original = Application.fetch_env(:json, :log_level)
+
+      on_exit(fn ->
+        case original do
+          {:ok, value} -> Application.put_env(:json, :log_level, value)
+          :error -> Application.delete_env(:json, :log_level)
+        end
+      end)
+
+      :ok
+    end
+
+    test "allowed_levels and enabled? respect configured :log_level" do
+      Application.put_env(:json, :log_level, :error)
+      assert ExJSON.Logger.allowed_levels() == [:error]
+      assert ExJSON.Logger.enabled?(:error)
+      refute ExJSON.Logger.enabled?(:warn)
+      refute ExJSON.Logger.enabled?(:info)
+      refute ExJSON.Logger.enabled?(:debug)
+
+      Application.put_env(:json, :log_level, :debug)
+      assert ExJSON.Logger.allowed_levels() == [:error, :warn, :info, :debug]
+      assert ExJSON.Logger.enabled?(:debug)
+    end
+
+    test "log macro does not evaluate message expression when disabled" do
+      Application.put_env(:json, :log_level, :error)
+
+      assert :ok ==
+               log(:debug, fn ->
+                 send(self(), :closure_called)
+                 "debug"
+               end)
+
+      assert :ok == log(:debug, inspect(send(self(), :expr_evaluated)))
+
+      refute_received :closure_called
+      refute_received :expr_evaluated
+    end
+
+    test "decode!/1 logs malformed bitstrings and charlists safely when debug logging is enabled" do
+      Application.put_env(:json, :log_level, :debug)
+
+      assert_raise ExJSON.Decoder.UnexpectedTokenError, fn ->
+        ExJSON.decode!(<<1::1>>)
+      end
+
+      assert_raise ExJSON.Decoder.UnexpectedTokenError, fn ->
+        ExJSON.decode!([?a, :b])
+      end
+    end
   end
 end

@@ -3,13 +3,20 @@ Code.require_file("test_helper.exs", __DIR__)
 defmodule DocTest do
   use ExUnit.Case
 
-  doctest ElixirJSON
+  doctest ExJSON
+  doctest ExJSON.Stream
 
-  doctest ElixirJSON.Encoder
+  doctest ExJSON.Encoder
+  doctest ExJSON.Formatter
+  doctest ExJSON.Fragment
+  doctest ExJSON.OrderedObject
+  doctest ExJSON.Helpers
+  doctest ExJSON.Sigil
 
-  doctest ElixirJSON.Parser
-  doctest ElixirJSON.Parser.String
-  doctest ElixirJSON.Parser.Number
-  doctest ElixirJSON.Parser.Array
-  doctest ElixirJSON.Parser.Object
+  doctest ExJSON.Parser
+  doctest ExJSON.Parser.String
+  doctest ExJSON.Parser.Number
+  doctest ExJSON.Parser.Array
+  doctest ExJSON.Parser.Object
+  doctest ExJSON.Parser.Unicode
 end

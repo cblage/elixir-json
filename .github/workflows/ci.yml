@@ -111,12 +111,119 @@ jobs:
           mix deps.compile
           mix compile --warnings-as-errors
 
+      - name: Compile prod with protocol consolidation
+        env:
+          MIX_ENV: prod
+        run: |
+          mix deps.compile
+          mix compile --warnings-as-errors
+
+      - name: Audit Hex package and verify consolidated no-decimal build
+        run: |
+          set -euo pipefail
+          pkg_dir="$(mktemp -d)"
+          smoke_dir="$(mktemp -d)"
+          trap 'rm -rf "$pkg_dir" "$smoke_dir"' EXIT
+
+          mix hex.build --unpack -o "$pkg_dir"
+          for forbidden in test bench docs .agents .github; do
+            if [ -e "$pkg_dir/$forbidden" ]; then
+              echo "Unexpected file in Hex package: $forbidden" >&2
+              exit 1
+            fi
+          done
+
+          (cd "$pkg_dir" && MIX_ENV=prod mix compile --no-deps-check --warnings-as-errors)
+
+          mkdir -p "$smoke_dir/lib"
+          cat <<EOF > "$smoke_dir/mix.exs"
+          defmodule NoDecimalSmoke.MixProject do
+            use Mix.Project
+
+            def project do
+              [
+                app: :no_decimal_smoke,
+                version: "0.1.0",
+                elixir: "~> 1.15",
+                deps: [{:json, path: "$pkg_dir"}]
+              ]
+            end
+          end
+          EOF
+
+          cat <<'EOF' > "$smoke_dir/lib/smoke.ex"
+          defmodule NoDecimalSmoke.User do
+            @derive {ExJSON.Encoder, only: [:id, :name, :at]}
+            defstruct [:id, :name, :at, :secret]
+          end
+
+          defmodule NoDecimalSmoke.Plain do
+            defstruct [:x]
+          end
+
+          defmodule NoDecimalSmoke do
+            import ExJSON.Sigil
+            require ExJSON.Helpers
+
+            def run! do
+              if Code.ensure_loaded?(Decimal), do: raise("Decimal must not be loaded")
+              unless Protocol.consolidated?(ExJSON.Encoder), do: raise("Encoder not consolidated")
+              unless Protocol.consolidated?(ExJSON.Encoder.Iodata), do: raise("Iodata not consolidated")
+              unless Protocol.consolidated?(ExJSON.Decoder), do: raise("Decoder not consolidated")
+
+              user = %NoDecimalSmoke.User{id: 1, name: "Ada", at: ~U[2026-12-21 14:30:05Z], secret: "hide"}
+              json = ExJSON.encode!(user)
+              ^json = ~S({"id":1,"name":"Ada","at":"2026-12-21T14:30:05Z"})
+              %{"id" => 1, "name" => "Ada", "at" => "2026-12-21T14:30:05Z"} = ExJSON.decode!(json)
+
+              "</script>" = ExJSON.decode!(ExJSON.encode!("</script>", escape: :html_safe))
+              ~S({"a":1}) = ExJSON.encode!(ExJSON.Helpers.json_map(a: 1))
+              %{ok: true} = ~j({"ok": true})a
+              ord = ExJSON.decode!(~S({"b":2,"a":1}), objects: :ordered_objects)
+              ~S({"b":2,"a":1}) = ExJSON.encode!(ord)
+              ^json = ExJSON.Formatter.minimize(ExJSON.Formatter.pretty_print(json))
+
+              ~S({"a":1,"b":2}) = ExJSON.encode!(%{b: 2, a: 1}, sort_keys: true)
+              %{"a" => 1} = ExJSON.decode!(~S({"a":1,"a":2}), duplicate_keys: :first)
+              {:error, {:duplicate_key, "a"}} = ExJSON.decode(~S({"a":1,"a":2}), duplicate_keys: :error)
+              {:error, {:max_depth_exceeded, 1}} = ExJSON.decode("[[1]]", max_depth: 1)
+              [%{"a" => 1}, %{"b" => 2}] = ["{\"a\":", "1}\n{\"b\":2}\n"] |> ExJSON.Stream.decode!(max_buffer_size: 32) |> Enum.to_list()
+              [{:error, {:max_buffer_size_exceeded, 4}}] = ["\"abcdef\""] |> ExJSON.Stream.decode(max_buffer_size: 4) |> Enum.to_list()
+              "{\"a\":1}\n{\"b\":2}\n" = [%{a: 1}, %{b: 2}] |> ExJSON.Stream.encode!() |> Enum.join()
+
+              if Code.ensure_loaded?(Duration) do
+                "\"PT1H30M\"" = ExJSON.encode!(Duration.new!(hour: 1, minute: 30))
+              end
+
+              {:error, %Protocol.UndefinedError{protocol: ExJSON.Encoder}} =
+                ExJSON.encode(%NoDecimalSmoke.Plain{x: 1})
+
+              {:error, %Protocol.UndefinedError{protocol: ExJSON.Encoder}} =
+                ExJSON.encode(self())
+
+              try do
+                ExJSON.decode("1.5", floats: :decimals)
+                raise("expected ArgumentError when :decimal is absent")
+              rescue
+                ArgumentError -> :ok
+              end
+            end
+          end
+          EOF
+
+          (cd "$smoke_dir" && MIX_ENV=prod mix compile --warnings-as-errors && MIX_ENV=prod mix run -e 'NoDecimalSmoke.run!()')
+
       - name: Run Credo
         env:
           MIX_ENV: test
         run: mix credo --strict
 
+      - name: Run Dialyzer
+        env:
+          MIX_ENV: dev
+        run: mix dialyzer
+
       - name: Build docs
         env:
           MIX_ENV: dev
-        run: mix docs
+        run: mix docs --warnings-as-errors
