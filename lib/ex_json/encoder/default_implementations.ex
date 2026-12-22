@@ -315,6 +315,7 @@ defimpl ExJSON.Encoder, for: Any do
     opts_var = Macro.unique_var(:opts, __MODULE__)
     default_iodata = build_default_iodata(kv, cc_var)
     opts_iodata = build_opts_iodata(kv, opts_var)
+    pretty_fields = Enum.map(kv, fn {field, var} -> {Atom.to_string(field), var} end)
 
     quote do
       defimpl ExJSON.Encoder, for: unquote(module) do
@@ -336,6 +337,10 @@ defimpl ExJSON.Encoder, for: Any do
         def encode_iodata(%{unquote_splicing(kv)}, :default) do
           unquote(cc_var) = ExJSON.Encoder.Helpers.check_pattern()
           unquote(default_iodata)
+        end
+
+        def encode_iodata(%{unquote_splicing(kv)}, {:pretty, ctx, cfg}) do
+          ExJSON.Encoder.Pretty.fields(unquote(pretty_fields), ctx, cfg)
         end
 
         def encode_iodata(%{unquote_splicing(kv)}, unquote(opts_var)) do

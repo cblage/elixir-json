@@ -6,6 +6,7 @@ defmodule ExJSON.Encoder.Options do
 
   alias ExJSON.Encoder.Helpers
   alias ExJSON.Encoder.Iodata
+  alias ExJSON.Encoder.Pretty
   alias ExJSON.Formatter
 
   @html_check_key {__MODULE__, :html_check_pattern}
@@ -92,13 +93,7 @@ defmodule ExJSON.Encoder.Options do
     Helpers.encode_iodata(term, cc)
   end
 
-  def encode_iodata_parsed(term, {:json, :naive, pretty, cc}, _default_cc) do
-    term |> Helpers.encode_iodata(cc) |> maybe_pretty(pretty)
-  end
-
-  def encode_iodata_parsed(term, {escape, maps, pretty, cc}, _default_cc) do
-    term |> encode_value({escape, maps, cc}) |> maybe_pretty(pretty)
-  end
+  def encode_iodata_parsed(term, parsed, _default_cc), do: do_encode_parsed(term, parsed)
 
   defp parse_opts_loop([{:escape, mode} | rest], _escape, maps, pretty, sort_keys) do
     parse_opts_loop(rest, normalize_escape!(mode), maps, pretty, sort_keys)
@@ -118,13 +113,12 @@ defmodule ExJSON.Encoder.Options do
   end
 
   defp parse_opts_loop([{:pretty, true} | rest], escape, maps, _pretty, sort_keys) do
-    parse_opts_loop(rest, escape, maps, true, sort_keys)
+    parse_opts_loop(rest, escape, maps, Formatter.parse_pretty_opts!([]), sort_keys)
   end
 
   defp parse_opts_loop([{:pretty, pretty_opts} | rest], escape, maps, _pretty, sort_keys)
        when is_list(pretty_opts) do
-    Formatter.validate_pretty_opts!(pretty_opts)
-    parse_opts_loop(rest, escape, maps, pretty_opts, sort_keys)
+    parse_opts_loop(rest, escape, maps, Formatter.parse_pretty_opts!(pretty_opts), sort_keys)
   end
 
   defp parse_opts_loop([{:pretty, other} | _], _escape, _maps, _pretty, _sort_keys) do
@@ -176,17 +170,14 @@ defmodule ExJSON.Encoder.Options do
 
   defp do_encode_parsed(term, :default), do: Helpers.encode_iodata_default(term)
 
-  defp do_encode_parsed(term, {:json, :naive, pretty, cc}) do
-    term |> Helpers.encode_iodata(cc) |> maybe_pretty(pretty)
+  defp do_encode_parsed(term, {escape, maps, false, cc}) do
+    encode_value(term, {escape, maps, cc})
   end
 
-  defp do_encode_parsed(term, {escape, maps, pretty, cc}) do
-    term |> encode_value({escape, maps, cc}) |> maybe_pretty(pretty)
-  end
+  defp do_encode_parsed(term, parsed), do: Pretty.encode_iodata(term, parsed)
 
-  defp maybe_pretty(io, false), do: io
-  defp maybe_pretty(io, true), do: Formatter.pretty_print_to_iodata(io)
-  defp maybe_pretty(io, pretty_opts), do: Formatter.pretty_print_to_iodata(io, pretty_opts)
+  @doc false
+  def escape(bin, mode, cc), do: escape_inner(bin, mode, cc)
 
   @doc false
   def encode_key(key_bin, {escape, _maps, cc}) do
